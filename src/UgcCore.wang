@@ -880,6 +880,47 @@ fn ParseManifestDecimal(value: string) -> int64 {
     return number;
 }
 
+// Provisional descriptor record accepted by the same canonical parser.
+// Plain immutable value, not authentication, payload proof or permission.
+pub enum UgcManifestRecordKind {
+    Unknown = 0,
+    Header = 1,
+    AssetBegin = 2,
+    Chunk = 3,
+    AssetEnd = 4,
+    Seal = 5
+}
+
+pub class UgcManifestProvisionalRecord {
+    readonly Valid: bool;
+    readonly Kind: UgcManifestRecordKind;
+    readonly ExpectedManifestSha256: string;
+    readonly RecordOrdinal: int64;
+    readonly Path: string;
+    readonly AssetByteCount: int64;
+    readonly ChunkOffset: int64;
+    readonly ChunkByteCount: int64;
+    readonly ChunkSha256: string;
+    readonly AssetCount: int64;
+    readonly TotalBytes: int64;
+}
+
+pub class UgcManifestPullResult {
+    readonly Status: string;
+    readonly Consumed: int32;
+}
+
+fn PullReply(status: string, consumed: int32) -> UgcManifestPullResult {
+    return new UgcManifestPullResult { Status: status, Consumed: consumed };
+}
+
+fn EmptyProvisionalRecord() -> UgcManifestProvisionalRecord {
+    return new UgcManifestProvisionalRecord {
+        Valid: false, Kind: UgcManifestRecordKind.Unknown, ExpectedManifestSha256: "", RecordOrdinal: 0, Path: "", AssetByteCount: 0,
+        ChunkOffset: 0, ChunkByteCount: 0, ChunkSha256: "", AssetCount: 0, TotalBytes: 0
+    };
+}
+
 //   Phase 1 header, 2 records, 3 final Z + LF received awaiting EOF,
 //   4 finished exact expected digest, 5 terminal refused; 0 invalid factory.
 // A partial stream is never a publication or exposed manifest identity.
@@ -894,6 +935,69 @@ pub class ContentManifestExchangeReader {
     private LineLength: int32;
     private LineTabs: int32;
     private Builder: ContentManifestBuilder;
+    private PullMode: bool;
+    private PendingKind: UgcManifestRecordKind;
+    private AcceptedRecordCount: int64;
+    private PendingOrdinal: int64;
+    private PendingPath: string;
+    private PendingAssetBytes: int64;
+    private PendingChunkOffset: int64;
+    private PendingChunkBytes: int64;
+    private PendingChunkDigest: string;
+    private PendingAssets: int64;
+    private PendingTotalBytes: int64;
+
+    // Called only after the same genuine parser/builder admitted a line,
+    // while Processing prevents any partial result after an interrupted task.
+    fn CaptureRecord(kind: UgcManifestRecordKind, path: string, assetBytes: int64,
+        chunkOffset: int64, chunkBytes: int64, chunkDigest: string,
+        assets: int64, totalBytes: int64) {
+        self.PendingPath = path;
+        self.PendingAssetBytes = assetBytes;
+        self.PendingChunkOffset = chunkOffset;
+        self.PendingChunkBytes = chunkBytes;
+        self.PendingChunkDigest = chunkDigest;
+        self.PendingAssets = assets;
+        self.PendingTotalBytes = totalBytes;
+        self.AcceptedRecordCount += 1;
+        self.PendingOrdinal = self.AcceptedRecordCount;
+        self.PendingKind = kind;
+    }
+
+    fn ClearPendingRecord() {
+        self.PendingKind = UgcManifestRecordKind.Unknown;
+        self.PendingOrdinal = 0;
+        self.PendingPath = "";
+        self.PendingAssetBytes = 0;
+        self.PendingChunkOffset = 0;
+        self.PendingChunkBytes = 0;
+        self.PendingChunkDigest = "";
+        self.PendingAssets = 0;
+        self.PendingTotalBytes = 0;
+    }
+
+    pub fn HasPendingRecord() -> bool {
+        return self.PullMode && !self.Processing && self.Phase > 0 && self.Phase < 4 &&
+            self.PendingKind != UgcManifestRecordKind.Unknown;
+    }
+
+    // Every returned record remains provisional even after EOF. The caller
+    // may stage metadata but must discard it on failure and verify trusted
+    // digest/authority separately before any externally visible operation.
+    pub fn ReadPendingRecord() -> UgcManifestProvisionalRecord {
+        if (!self.HasPendingRecord()) { return EmptyProvisionalRecord(); }
+        self.Processing = true;
+        const result = new UgcManifestProvisionalRecord {
+            Valid: true, Kind: self.PendingKind, ExpectedManifestSha256: self.ExpectedDigest,
+            RecordOrdinal: self.PendingOrdinal, Path: self.PendingPath,
+            AssetByteCount: self.PendingAssetBytes, ChunkOffset: self.PendingChunkOffset,
+            ChunkByteCount: self.PendingChunkBytes, ChunkSha256: self.PendingChunkDigest,
+            AssetCount: self.PendingAssets, TotalBytes: self.PendingTotalBytes
+        };
+        self.ClearPendingRecord();
+        self.Processing = false;
+        return result;
+    }
 
     fn Reject(code: string) -> bool {
         self.Phase = 5;
@@ -905,11 +1009,13 @@ pub class ContentManifestExchangeReader {
         if (self.Phase == 1) {
             if (tabs != 0 || text != "be.ugc.manifest/1") { return self.Reject("InvalidHeader"); }
             self.Phase = 2;
+            if (self.PullMode) { self.CaptureRecord(UgcManifestRecordKind.Header, "", 0, 0, 0, "", 0, 0); }
             return true;
         }
         if (self.Phase != 2) { return self.Reject("TrailingData"); }
         if (text == "E") {
             if (!self.Builder.EndAsset()) { return self.Reject("InvalidEnd"); }
+            if (self.PullMode) { self.CaptureRecord(UgcManifestRecordKind.AssetEnd, "", 0, 0, 0, "", 0, 0); }
             return true;
         }
         // Feed bounds line length and counts tabs before Split can allocate.
@@ -919,18 +1025,22 @@ pub class ContentManifestExchangeReader {
         if (fields.Get(0) == "A") {
             if (tabs != 2 || fields.Len() != 3) { return self.Reject("InvalidAsset"); }
             const byteCount = ParseManifestDecimal(fields.Get(2));
-            if (byteCount < 0 || !self.Builder.BeginAsset(fields.Get(1), byteCount)) {
+            const path = fields.Get(1);
+            if (byteCount < 0 || !self.Builder.BeginAsset(path, byteCount)) {
                 return self.Reject("InvalidAsset");
             }
+            if (self.PullMode) { self.CaptureRecord(UgcManifestRecordKind.AssetBegin, path, byteCount, 0, 0, "", 0, 0); }
             return true;
         }
         if (fields.Get(0) == "C") {
             if (tabs != 3 || fields.Len() != 4) { return self.Reject("InvalidChunk"); }
             const offset = ParseManifestDecimal(fields.Get(1));
             const byteCount = ParseManifestDecimal(fields.Get(2));
-            if (offset < 0 || byteCount < 1 || !self.Builder.AppendChunk(offset, byteCount, fields.Get(3))) {
+            const digest = fields.Get(3);
+            if (offset < 0 || byteCount < 1 || !self.Builder.AppendChunk(offset, byteCount, digest)) {
                 return self.Reject("InvalidChunk");
             }
+            if (self.PullMode) { self.CaptureRecord(UgcManifestRecordKind.Chunk, "", 0, offset, byteCount, digest, 0, 0); }
             return true;
         }
         if (fields.Get(0) == "Z") {
@@ -940,23 +1050,24 @@ pub class ContentManifestExchangeReader {
             if (count < 1 || total < 0 || count != self.Builder.AssetCount() ||
                 total != self.Builder.TotalBytes() || !self.Builder.Seal()) { return self.Reject("InvalidSeal"); }
             self.Phase = 3;
+            if (self.PullMode) { self.CaptureRecord(UgcManifestRecordKind.Seal, "", 0, 0, 0, "", count, total); }
             return true;
         }
         return self.Reject("InvalidRecord");
     }
 
-    // Arbitrary feed boundaries, caller-owned bytes. No retained input.
-    // On malformed stream or budget refusal the reader is terminal; no root
-    // exposed even if earlier complete records were valid.
-    pub fn Feed(input: bytes) -> bool {
+    // The one shared bounded parser. Caller checks the provided index window.
+    // Existing verifier Feed consumes its complete window; pull mode stops
+    // after the first newly admitted record and returns an exact consumed count.
+    fn ConsumeWindow(input: bytes, start: int32, length: int32, stopOnRecord: bool) -> bool {
         if (self.Processing || self.Phase == 0 || self.Phase == 4 || self.Phase == 5) { return false; }
-        const length = input.Len();
         if (self.Phase == 3 && length > 0) { return self.Reject("TrailingData"); }
         if (length > ManifestExchangeMaximumFeedBytes()) { return self.Reject("FeedLimitExceeded"); }
         if ((length as int64) > self.MaximumWireBytes - self.ObservedBytes) { return self.Reject("WireBudgetExceeded"); }
         self.Processing = true;
-        var index: int32 = 0;
-        while (index < length) {
+        var index: int32 = start;
+        const end = start + length;
+        while (index < end) {
             if (self.Phase == 3) {
                 self.Processing = false;
                 return self.Reject("TrailingData");
@@ -992,9 +1103,41 @@ pub class ContentManifestExchangeReader {
                 self.LineLength += 1;
             }
             index = index + 1;
+            if (stopOnRecord && self.PendingKind != UgcManifestRecordKind.Unknown) {
+                self.Processing = false;
+                return true;
+            }
         }
         self.Processing = false;
         return true;
+    }
+
+    // Original verifier API and whole-window behavior unchanged. Pull readers
+    // cannot accidentally consume and lose a record through this path.
+    pub fn Feed(input: bytes) -> bool {
+        if (self.PullMode || self.Processing || self.Phase == 0 || self.Phase == 4 || self.Phase == 5) { return false; }
+        return self.ConsumeWindow(input, 0, input.Len(), false);
+    }
+
+    // One admitted provisional record maximum per call; no caller buffer is
+    // retained or copied wholesale. Invalid caller window/mode/pending is a
+    // normal refusal before input consumption, not a malformed stream.
+    pub fn FeedUntilRecord(input: bytes, start: int32, count: int32) -> UgcManifestPullResult {
+        if (!self.PullMode) { return PullReply("WrongMode", 0); }
+        if (self.Processing || self.Phase == 0 || self.Phase == 4 || self.Phase == 5) {
+            return PullReply("InvalidState", 0);
+        }
+        if (self.HasPendingRecord()) { return PullReply("RecordPending", 0); }
+        if (start < 0 || count < 0 || start > input.Len() || count > input.Len() - start) {
+            return PullReply("InvalidWindow", 0);
+        }
+        const before = self.ObservedBytes;
+        const accepted = self.ConsumeWindow(input, start, count, true);
+        const consumed = (self.ObservedBytes - before) as int32;
+        if (!accepted) { return PullReply("Failed", consumed); }
+        if (self.HasPendingRecord()) { return PullReply("RecordReady", consumed); }
+        if (self.Phase == 3) { return PullReply("AwaitingFinish", consumed); }
+        return PullReply("NeedMore", consumed);
     }
 
     // EOF is explicitly signaled by the caller only after the exact envelope
@@ -1002,6 +1145,7 @@ pub class ContentManifestExchangeReader {
     // never authenticates the expected root or proves actual payload bytes.
     pub fn Finish() -> bool {
         if (self.Processing || self.Phase == 0 || self.Phase == 4 || self.Phase == 5) { return false; }
+        if (self.HasPendingRecord()) { return false; }
         if (self.Phase != 3 || self.LineLength != 0) { return self.Reject("UnexpectedEnd"); }
         if (self.Builder.ContentSha256() != self.ExpectedDigest) { return self.Reject("ManifestMismatch"); }
         self.Phase = 4;
@@ -1035,7 +1179,7 @@ pub class ContentManifestExchangeReader {
     }
 }
 
-pub fn CreateManifestExchangeReader(expectedDigest: string, maximumWireBytes: int64) -> ContentManifestExchangeReader {
+fn MakeManifestExchangeReader(expectedDigest: string, maximumWireBytes: int64, pullMode: bool) -> ContentManifestExchangeReader {
     var phase: int32 = 0;
     var budget: int64 = 0;
     var lineCapacity: int32 = 0;
@@ -1048,6 +1192,17 @@ pub fn CreateManifestExchangeReader(expectedDigest: string, maximumWireBytes: in
     return new ContentManifestExchangeReader {
         Phase: phase, Processing: false, MaximumWireBytes: budget, ObservedBytes: 0,
         ExpectedDigest: admittedDigest, Failure: "", Line: Bytes.New(lineCapacity),
-        LineLength: 0, LineTabs: 0, Builder: CreateContentManifestBuilder()
+        LineLength: 0, LineTabs: 0, Builder: CreateContentManifestBuilder(), PullMode: pullMode,
+        PendingKind: UgcManifestRecordKind.Unknown, AcceptedRecordCount: 0, PendingOrdinal: 0,
+        PendingPath: "", PendingAssetBytes: 0,
+        PendingChunkOffset: 0, PendingChunkBytes: 0, PendingChunkDigest: "", PendingAssets: 0, PendingTotalBytes: 0
     };
+}
+
+pub fn CreateManifestExchangeReader(expectedDigest: string, maximumWireBytes: int64) -> ContentManifestExchangeReader {
+    return MakeManifestExchangeReader(expectedDigest, maximumWireBytes, false);
+}
+
+pub fn CreateManifestExchangePullReader(expectedDigest: string, maximumWireBytes: int64) -> ContentManifestExchangeReader {
+    return MakeManifestExchangeReader(expectedDigest, maximumWireBytes, true);
 }

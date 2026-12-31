@@ -1,0 +1,5 @@
+import "../../src/UgcCore.wang" as UgcCore;
+fn main() {
+    const reader = UgcCore.CreateManifestExchangeReader("0000000000000000000000000000000000000000000000000000000000000000", 4096);
+    reader.PullMode = true;
+}

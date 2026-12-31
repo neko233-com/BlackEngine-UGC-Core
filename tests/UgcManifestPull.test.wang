@@ -1,0 +1,210 @@
+import "../src/UgcCore.wang" as UgcCore;
+
+const ChunkDigest: string = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const GoldenRoot: string = "ecfb9e45c1a2b654296b90728d4695bd450887e542e3934af8d5fb5e3b27bd10";
+const Header: string = "be.ugc.manifest/1\n";
+
+fn GoldenWire() -> string {
+    return Header + "A\tassets/demo.bin\t3\nC\t0\t3\t" + ChunkDigest +
+        "\nE\nA\tmanifest.txt\t0\nE\nZ\t2\t3\n";
+}
+
+fn DrainGolden(reader: UgcCore.ContentManifestExchangeReader) {
+    const data = GoldenWire().AsBytes();
+    var offset: int32 = 0;
+    var records: int32 = 0;
+    while (offset < data.Len()) {
+        const result = reader.FeedUntilRecord(data, offset, data.Len() - offset);
+        AssertEq(result.Status, "RecordReady");
+        Assert(result.Consumed > 0);
+        offset += result.Consumed;
+        Assert(reader.ReadPendingRecord().Valid);
+        records += 1;
+    }
+    AssertEq(records, 7);
+    AssertEq(offset, data.Len());
+}
+
+@Test
+fn PullOneRecordExactOffsetsBackpressureAndExplicitEof() {
+    const reader = UgcCore.CreateManifestExchangePullReader(GoldenRoot, 4096);
+    const data = GoldenWire().AsBytes();
+    var offset: int32 = 0;
+    var records: int32 = 0;
+    while (offset < data.Len()) {
+        const result = reader.FeedUntilRecord(data, offset, data.Len() - offset);
+        AssertEq(result.Status, "RecordReady");
+        Assert(result.Consumed > 0);
+        offset += result.Consumed;
+        AssertEq(reader.ObservedWireBytes(), offset as int64);
+        Assert(reader.HasPendingRecord());
+        const held = reader.FeedUntilRecord(data, offset, data.Len() - offset);
+        AssertEq(held.Status, "RecordPending");
+        AssertEq(held.Consumed, 0);
+        AssertEq(reader.ObservedWireBytes(), offset as int64);
+        Assert(!reader.Finish());
+        AssertEq(reader.Error(), "");
+        const record = reader.ReadPendingRecord();
+        Assert(record.Valid);
+        AssertEq(record.ExpectedManifestSha256, GoldenRoot);
+        AssertEq(record.RecordOrdinal, (records + 1) as int64);
+        Assert(!reader.HasPendingRecord());
+        Assert(!reader.ReadPendingRecord().Valid);
+        if (records == 0) {
+            Assert(record.Kind == UgcCore.UgcManifestRecordKind.Header);
+        } else if (records == 1) {
+            Assert(record.Kind == UgcCore.UgcManifestRecordKind.AssetBegin);
+            AssertEq(record.Path, "assets/demo.bin");
+            AssertEq(record.AssetByteCount, 3);
+        } else if (records == 2) {
+            Assert(record.Kind == UgcCore.UgcManifestRecordKind.Chunk);
+            AssertEq(record.ChunkOffset, 0);
+            AssertEq(record.ChunkByteCount, 3);
+            AssertEq(record.ChunkSha256, ChunkDigest);
+        } else if (records == 3 || records == 5) {
+            Assert(record.Kind == UgcCore.UgcManifestRecordKind.AssetEnd);
+        } else if (records == 4) {
+            Assert(record.Kind == UgcCore.UgcManifestRecordKind.AssetBegin);
+            AssertEq(record.Path, "manifest.txt");
+            AssertEq(record.AssetByteCount, 0);
+        } else if (records == 6) {
+            Assert(record.Kind == UgcCore.UgcManifestRecordKind.Seal);
+            AssertEq(record.AssetCount, 2);
+            AssertEq(record.TotalBytes, 3);
+        }
+        AssertEq(reader.ContentSha256(), "");
+        AssertEq(reader.AssetCount(), 0);
+        AssertEq(reader.TotalBytes(), 0);
+        records += 1;
+    }
+    AssertEq(records, 7);
+    AssertEq(offset, data.Len());
+    const waiting = reader.FeedUntilRecord(data, offset, 0);
+    AssertEq(waiting.Status, "AwaitingFinish");
+    AssertEq(waiting.Consumed, 0);
+    Assert(reader.Finish());
+    AssertEq(reader.ContentSha256(), GoldenRoot);
+    AssertEq(reader.AssetCount(), 2);
+    AssertEq(reader.TotalBytes(), 3);
+}
+
+@Test
+fn PullFragmentedWindowAndModeRefusalsHaveNoInputEffect() {
+    const reader = UgcCore.CreateManifestExchangePullReader(GoldenRoot, 4096);
+    const headerData = Header.AsBytes();
+    const partial = reader.FeedUntilRecord(headerData, 0, 5);
+    AssertEq(partial.Status, "NeedMore");
+    AssertEq(partial.Consumed, 5);
+    AssertEq(reader.ObservedWireBytes(), 5);
+    Assert(!reader.HasPendingRecord());
+    const negative = reader.FeedUntilRecord(headerData, -1, 5);
+    AssertEq(negative.Status, "InvalidWindow");
+    AssertEq(negative.Consumed, 0);
+    const oversized = reader.FeedUntilRecord(headerData, 5, headerData.Len());
+    AssertEq(oversized.Status, "InvalidWindow");
+    AssertEq(oversized.Consumed, 0);
+    Assert(!reader.Feed(headerData));
+    AssertEq(reader.ObservedWireBytes(), 5);
+    AssertEq(reader.Error(), "");
+    const completed = reader.FeedUntilRecord(headerData, 5, headerData.Len() - 5);
+    AssertEq(completed.Status, "RecordReady");
+    AssertEq(completed.Consumed, headerData.Len() - 5);
+    Assert(reader.ReadPendingRecord().Kind == UgcCore.UgcManifestRecordKind.Header);
+
+    const assetBytes = "A\tassets/demo.bin\t3\n".AsBytes();
+    AssertEq(reader.FeedUntilRecord(assetBytes, 0, assetBytes.Len()).Status, "RecordReady");
+    const record = reader.ReadPendingRecord();
+    Assert(record.Valid);
+    assetBytes[2] = 122;
+    AssertEq(record.Path, "assets/demo.bin");
+    Assert(!reader.Finish());
+    AssertEq(reader.Error(), "UnexpectedEnd");
+    AssertEq(reader.ContentSha256(), "");
+
+    const verifier = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    const wrong = verifier.FeedUntilRecord(headerData, 0, headerData.Len());
+    AssertEq(wrong.Status, "WrongMode");
+    AssertEq(wrong.Consumed, 0);
+    Assert(!verifier.HasPendingRecord());
+    Assert(!verifier.ReadPendingRecord().Valid);
+    AssertEq(verifier.ObservedWireBytes(), 0);
+    Assert(verifier.Feed(GoldenWire().AsBytes()));
+    Assert(verifier.Finish());
+    AssertEq(verifier.ContentSha256(), GoldenRoot);
+}
+
+@Test
+fn PullBadRecordPoisonsAfterValidProvisionalRecords() {
+    const reader = UgcCore.CreateManifestExchangePullReader(GoldenRoot, 4096);
+    const prefix = (Header + "A\tassets/demo.bin\t3\n").AsBytes();
+    const head = reader.FeedUntilRecord(prefix, 0, prefix.Len());
+    AssertEq(head.Status, "RecordReady");
+    Assert(reader.ReadPendingRecord().Kind == UgcCore.UgcManifestRecordKind.Header);
+    const asset = reader.FeedUntilRecord(prefix, head.Consumed, prefix.Len() - head.Consumed);
+    AssertEq(asset.Status, "RecordReady");
+    const record = reader.ReadPendingRecord();
+    Assert(record.Valid);
+    AssertEq(record.Path, "assets/demo.bin");
+    const bad = ("C\t1\t3\t" + ChunkDigest + "\n").AsBytes();
+    const failed = reader.FeedUntilRecord(bad, 0, bad.Len());
+    AssertEq(failed.Status, "Failed");
+    AssertEq(failed.Consumed, bad.Len());
+    AssertEq(reader.Error(), "InvalidChunk");
+    AssertEq(reader.ContentSha256(), "");
+    AssertEq(reader.AssetCount(), 0);
+    Assert(!reader.HasPendingRecord());
+    Assert(!reader.ReadPendingRecord().Valid);
+    Assert(!reader.Finish());
+    AssertEq(reader.FeedUntilRecord(prefix, 0, prefix.Len()).Status, "InvalidState");
+    // Prior data shape is still readable, but EOF never authorized it.
+    Assert(record.Valid);
+    AssertEq(record.Path, "assets/demo.bin");
+}
+
+@Test
+fn PullTrailingAndExpectedDigestRefusalAfterRecordsDrained() {
+    const reader = UgcCore.CreateManifestExchangePullReader(GoldenRoot, 4096);
+    DrainGolden(reader);
+    const extra = "x".AsBytes();
+    const trailing = reader.FeedUntilRecord(extra, 0, 1);
+    AssertEq(trailing.Status, "Failed");
+    AssertEq(trailing.Consumed, 0);
+    AssertEq(reader.Error(), "TrailingData");
+    Assert(!reader.Finish());
+    AssertEq(reader.ContentSha256(), "");
+
+    const wrong = UgcCore.CreateManifestExchangePullReader(
+        "0000000000000000000000000000000000000000000000000000000000000000", 4096);
+    DrainGolden(wrong);
+    Assert(!wrong.Finish());
+    AssertEq(wrong.Error(), "ManifestMismatch");
+    AssertEq(wrong.ContentSha256(), "");
+    AssertEq(wrong.AssetCount(), 0);
+}
+
+@Test
+fn PullWindowBudgetsAndPartialLineEofDoNotExposeRoot() {
+    const reader = UgcCore.CreateManifestExchangePullReader(GoldenRoot, (Header.Len() - 1) as int64);
+    const headerBytes = Header.AsBytes();
+    const budget = reader.FeedUntilRecord(headerBytes, 0, headerBytes.Len());
+    AssertEq(budget.Status, "Failed");
+    AssertEq(budget.Consumed, 0);
+    AssertEq(reader.Error(), "WireBudgetExceeded");
+    AssertEq(reader.ObservedWireBytes(), 0);
+
+    const incomplete = UgcCore.CreateManifestExchangePullReader(GoldenRoot, 4096);
+    const partial = incomplete.FeedUntilRecord(headerBytes, 0, headerBytes.Len() - 1);
+    AssertEq(partial.Status, "NeedMore");
+    Assert(!incomplete.HasPendingRecord());
+    Assert(!incomplete.Finish());
+    AssertEq(incomplete.Error(), "UnexpectedEnd");
+    AssertEq(incomplete.ContentSha256(), "");
+
+    const long = UgcCore.CreateManifestExchangePullReader(GoldenRoot, 131072);
+    const oversized = Bytes.New(UgcCore.ManifestExchangeMaximumFeedBytes() + 1);
+    const cap = long.FeedUntilRecord(oversized, 0, oversized.Len());
+    AssertEq(cap.Status, "Failed");
+    AssertEq(cap.Consumed, 0);
+    AssertEq(long.Error(), "FeedLimitExceeded");
+    Assert(!long.ReadPendingRecord().Valid);
+}

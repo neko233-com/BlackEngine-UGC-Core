@@ -754,3 +754,300 @@ pub fn PlanDependencyImpact(graph: UgcResolvedDependencyGraphBuilder, changedNod
     if (ordered.Len() != queue.Len()) { return InvalidDependencyImpact(); }
     return new UgcDependencyImpact { Valid: true, SourceGraphDigest: graphDigest, OrderedNodes: ordered };
 }
+
+// Canonical streaming descriptor wire profile for the existing manifest
+// hash grammar. Neither writer nor reader retains payload bytes or grants trust.
+pub fn ManifestExchangeMaximumWireBytes() -> int64 { return 2147483648; }
+pub fn ManifestExchangeMaximumFeedBytes() -> int32 { return 65536; }
+pub fn ManifestExchangeMaximumLineBytes() -> int32 { return 512; }
+
+// A single-owner writer emits only one admitted record at a time. The caller
+// writes returned strings in exact order; no filesystem/network side effect.
+pub class ContentManifestExchangeWriter {
+    private Phase: int32;
+    private Processing: bool;
+    private MaximumWireBytes: int64;
+    private EmittedBytes: int64;
+    private Builder: ContentManifestBuilder;
+
+    fn Fits(record: string) -> bool {
+        const length = record.Len() as int64;
+        return length > 0 && length <= (ManifestExchangeMaximumLineBytes() as int64) + 1 &&
+            length <= self.MaximumWireBytes - self.EmittedBytes;
+    }
+
+    pub fn Header() -> string {
+        if (self.Phase != 1 || self.Processing) { return ""; }
+        const record = "be.ugc.manifest/1\n";
+        if (!self.Fits(record)) { return ""; }
+        self.EmittedBytes = record.Len() as int64;
+        self.Phase = 2;
+        return record;
+    }
+
+    pub fn BeginAsset(path: string, byteCount: int64) -> string {
+        if (self.Phase != 2 || self.Processing || !IsPortableAssetPath(path) ||
+            byteCount < 0 || byteCount > ManifestMaximumBytes()) { return ""; }
+        const record = "A\t" + path + "\t" + ToString(byteCount) + "\n";
+        if (!self.Fits(record)) { return ""; }
+        self.Processing = true;
+        const accepted = self.Builder.BeginAsset(path, byteCount);
+        if (accepted) { self.EmittedBytes += record.Len() as int64; }
+        self.Processing = false;
+        if (!accepted) { return ""; }
+        return record;
+    }
+
+    pub fn AppendChunk(offset: int64, byteCount: int64, digest: string) -> string {
+        if (self.Phase != 2 || self.Processing || offset < 0 || offset > ManifestMaximumBytes() ||
+            byteCount < 1 || byteCount > ManifestChunkBytes() || !IsSha256Digest(digest)) { return ""; }
+        const record = "C\t" + ToString(offset) + "\t" + ToString(byteCount) + "\t" + digest + "\n";
+        if (!self.Fits(record)) { return ""; }
+        self.Processing = true;
+        const accepted = self.Builder.AppendChunk(offset, byteCount, digest);
+        if (accepted) { self.EmittedBytes += record.Len() as int64; }
+        self.Processing = false;
+        if (!accepted) { return ""; }
+        return record;
+    }
+
+    pub fn EndAsset() -> string {
+        if (self.Phase != 2 || self.Processing) { return ""; }
+        const record = "E\n";
+        if (!self.Fits(record)) { return ""; }
+        self.Processing = true;
+        const accepted = self.Builder.EndAsset();
+        if (accepted) { self.EmittedBytes += record.Len() as int64; }
+        self.Processing = false;
+        if (!accepted) { return ""; }
+        return record;
+    }
+
+    pub fn Seal() -> string {
+        if (self.Phase != 2 || self.Processing) { return ""; }
+        const record = "Z\t" + ToString(self.Builder.AssetCount()) + "\t" +
+            ToString(self.Builder.TotalBytes()) + "\n";
+        if (!self.Fits(record)) { return ""; }
+        self.Processing = true;
+        const accepted = self.Builder.Seal();
+        if (accepted) {
+            self.EmittedBytes += record.Len() as int64;
+            self.Phase = 3;
+        }
+        self.Processing = false;
+        if (!accepted) { return ""; }
+        return record;
+    }
+
+    pub fn EmittedWireBytes() -> int64 {
+        if (self.Phase == 0 || self.Processing) { return 0; }
+        return self.EmittedBytes;
+    }
+
+    pub fn ContentSha256() -> string {
+        if (self.Phase != 3 || self.Processing) { return ""; }
+        return self.Builder.ContentSha256();
+    }
+}
+
+pub fn CreateManifestExchangeWriter(maximumWireBytes: int64) -> ContentManifestExchangeWriter {
+    var phase: int32 = 0;
+    var budget: int64 = 0;
+    if (maximumWireBytes > 0 && maximumWireBytes <= ManifestExchangeMaximumWireBytes()) {
+        phase = 1; budget = maximumWireBytes;
+    }
+    return new ContentManifestExchangeWriter {
+        Phase: phase, Processing: false, MaximumWireBytes: budget,
+        EmittedBytes: 0, Builder: CreateContentManifestBuilder()
+    };
+}
+
+// Internal canonical nonnegative signed int64 parser. Negative sentinel
+// means malformed, overflow, or ambiguous representation, not a wire value.
+fn ParseManifestDecimal(value: string) -> int64 {
+    const length = value.Len();
+    if (length < 1 || length > 19) { return -1; }
+    const raw = value.AsBytes();
+    if (raw.Len() != length || (length > 1 && (raw[0] as int32) == 48)) { return -1; }
+    var number: int64 = 0;
+    var index: int32 = 0;
+    while (index < length) {
+        const digit = (raw[index] as int64) - 48;
+        if (digit < 0 || digit > 9 || number > (9223372036854775807 - digit) / 10) { return -1; }
+        number = number * 10 + digit;
+        index = index + 1;
+    }
+    return number;
+}
+
+//   Phase 1 header, 2 records, 3 final Z + LF received awaiting EOF,
+//   4 finished exact expected digest, 5 terminal refused; 0 invalid factory.
+// A partial stream is never a publication or exposed manifest identity.
+pub class ContentManifestExchangeReader {
+    private Phase: int32;
+    private Processing: bool;
+    private MaximumWireBytes: int64;
+    private ObservedBytes: int64;
+    private ExpectedDigest: string;
+    private Failure: string;
+    private Line: bytes;
+    private LineLength: int32;
+    private LineTabs: int32;
+    private Builder: ContentManifestBuilder;
+
+    fn Reject(code: string) -> bool {
+        self.Phase = 5;
+        self.Failure = code;
+        return false;
+    }
+
+    fn AcceptLine(text: string, tabs: int32) -> bool {
+        if (self.Phase == 1) {
+            if (tabs != 0 || text != "be.ugc.manifest/1") { return self.Reject("InvalidHeader"); }
+            self.Phase = 2;
+            return true;
+        }
+        if (self.Phase != 2) { return self.Reject("TrailingData"); }
+        if (text == "E") {
+            if (!self.Builder.EndAsset()) { return self.Reject("InvalidEnd"); }
+            return true;
+        }
+        // Feed bounds line length and counts tabs before Split can allocate.
+        if (text == "") { return self.Reject("InvalidRecord"); }
+        const fields = text.Split("\t");
+        if (fields.Len() < 1) { return self.Reject("InvalidRecord"); }
+        if (fields.Get(0) == "A") {
+            if (tabs != 2 || fields.Len() != 3) { return self.Reject("InvalidAsset"); }
+            const byteCount = ParseManifestDecimal(fields.Get(2));
+            if (byteCount < 0 || !self.Builder.BeginAsset(fields.Get(1), byteCount)) {
+                return self.Reject("InvalidAsset");
+            }
+            return true;
+        }
+        if (fields.Get(0) == "C") {
+            if (tabs != 3 || fields.Len() != 4) { return self.Reject("InvalidChunk"); }
+            const offset = ParseManifestDecimal(fields.Get(1));
+            const byteCount = ParseManifestDecimal(fields.Get(2));
+            if (offset < 0 || byteCount < 1 || !self.Builder.AppendChunk(offset, byteCount, fields.Get(3))) {
+                return self.Reject("InvalidChunk");
+            }
+            return true;
+        }
+        if (fields.Get(0) == "Z") {
+            if (tabs != 2 || fields.Len() != 3) { return self.Reject("InvalidSeal"); }
+            const count = ParseManifestDecimal(fields.Get(1));
+            const total = ParseManifestDecimal(fields.Get(2));
+            if (count < 1 || total < 0 || count != self.Builder.AssetCount() ||
+                total != self.Builder.TotalBytes() || !self.Builder.Seal()) { return self.Reject("InvalidSeal"); }
+            self.Phase = 3;
+            return true;
+        }
+        return self.Reject("InvalidRecord");
+    }
+
+    // Arbitrary feed boundaries, caller-owned bytes. No retained input.
+    // On malformed stream or budget refusal the reader is terminal; no root
+    // exposed even if earlier complete records were valid.
+    pub fn Feed(input: bytes) -> bool {
+        if (self.Processing || self.Phase == 0 || self.Phase == 4 || self.Phase == 5) { return false; }
+        const length = input.Len();
+        if (self.Phase == 3 && length > 0) { return self.Reject("TrailingData"); }
+        if (length > ManifestExchangeMaximumFeedBytes()) { return self.Reject("FeedLimitExceeded"); }
+        if ((length as int64) > self.MaximumWireBytes - self.ObservedBytes) { return self.Reject("WireBudgetExceeded"); }
+        self.Processing = true;
+        var index: int32 = 0;
+        while (index < length) {
+            if (self.Phase == 3) {
+                self.Processing = false;
+                return self.Reject("TrailingData");
+            }
+            const digit = input[index] as int32;
+            self.ObservedBytes += 1;
+            if (digit == 10) {
+                const text = self.Line.Slice(0, self.LineLength).AsString();
+                const tabs = self.LineTabs;
+                self.LineLength = 0;
+                self.LineTabs = 0;
+                if (!self.AcceptLine(text, tabs)) {
+                    self.Processing = false;
+                    return false;
+                }
+            } else {
+                if (digit != 9 && (digit < 32 || digit > 126)) {
+                    self.Processing = false;
+                    return self.Reject("InvalidByte");
+                }
+                if (self.LineLength >= ManifestExchangeMaximumLineBytes()) {
+                    self.Processing = false;
+                    return self.Reject("LineLimitExceeded");
+                }
+                if (digit == 9) {
+                    self.LineTabs += 1;
+                    if (self.LineTabs > 3) {
+                        self.Processing = false;
+                        return self.Reject("TooManyFields");
+                    }
+                }
+                self.Line[self.LineLength] = input[index];
+                self.LineLength += 1;
+            }
+            index = index + 1;
+        }
+        self.Processing = false;
+        return true;
+    }
+
+    // EOF is explicitly signaled by the caller only after the exact envelope
+    // ends. A complete Z record must include LF; matching a digest alone
+    // never authenticates the expected root or proves actual payload bytes.
+    pub fn Finish() -> bool {
+        if (self.Processing || self.Phase == 0 || self.Phase == 4 || self.Phase == 5) { return false; }
+        if (self.Phase != 3 || self.LineLength != 0) { return self.Reject("UnexpectedEnd"); }
+        if (self.Builder.ContentSha256() != self.ExpectedDigest) { return self.Reject("ManifestMismatch"); }
+        self.Phase = 4;
+        return true;
+    }
+
+    pub fn Error() -> string {
+        if (self.Processing) { return "Interrupted"; }
+        if (self.Phase == 0) { return "InvalidConfiguration"; }
+        return self.Failure;
+    }
+
+    pub fn ObservedWireBytes() -> int64 {
+        if (self.Phase == 0 || self.Processing) { return 0; }
+        return self.ObservedBytes;
+    }
+
+    pub fn ContentSha256() -> string {
+        if (self.Phase != 4 || self.Processing) { return ""; }
+        return self.Builder.ContentSha256();
+    }
+
+    pub fn AssetCount() -> int64 {
+        if (self.Phase != 4 || self.Processing) { return 0; }
+        return self.Builder.AssetCount();
+    }
+
+    pub fn TotalBytes() -> int64 {
+        if (self.Phase != 4 || self.Processing) { return 0; }
+        return self.Builder.TotalBytes();
+    }
+}
+
+pub fn CreateManifestExchangeReader(expectedDigest: string, maximumWireBytes: int64) -> ContentManifestExchangeReader {
+    var phase: int32 = 0;
+    var budget: int64 = 0;
+    var lineCapacity: int32 = 0;
+    var admittedDigest = "";
+    if (IsSha256Digest(expectedDigest) && maximumWireBytes > 0 &&
+        maximumWireBytes <= ManifestExchangeMaximumWireBytes()) {
+        phase = 1; budget = maximumWireBytes; lineCapacity = ManifestExchangeMaximumLineBytes();
+        admittedDigest = expectedDigest;
+    }
+    return new ContentManifestExchangeReader {
+        Phase: phase, Processing: false, MaximumWireBytes: budget, ObservedBytes: 0,
+        ExpectedDigest: admittedDigest, Failure: "", Line: Bytes.New(lineCapacity),
+        LineLength: 0, LineTabs: 0, Builder: CreateContentManifestBuilder()
+    };
+}

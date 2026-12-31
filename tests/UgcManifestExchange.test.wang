@@ -1,0 +1,163 @@
+import "../src/UgcCore.wang" as UgcCore;
+
+const ChunkDigest: string = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const GoldenRoot: string = "ecfb9e45c1a2b654296b90728d4695bd450887e542e3934af8d5fb5e3b27bd10";
+const Header: string = "be.ugc.manifest/1\n";
+
+fn GoldenWire() -> string {
+    return Header + "A\tassets/demo.bin\t3\nC\t0\t3\t" + ChunkDigest +
+        "\nE\nA\tmanifest.txt\t0\nE\nZ\t2\t3\n";
+}
+
+fn ExpectWireRefusal(wire: string, code: string) {
+    const reader = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    Assert(!reader.Feed(wire.AsBytes()));
+    AssertEq(reader.Error(), code);
+    AssertEq(reader.ContentSha256(), "");
+    AssertEq(reader.AssetCount(), 0);
+    Assert(!reader.Finish());
+    Assert(!reader.Feed(Header.AsBytes()));
+}
+
+@Test
+fn ManifestExchangeCanonicalWriterAndByteFragmentReader() {
+    const writer = UgcCore.CreateManifestExchangeWriter(4096);
+    AssertEq(writer.BeginAsset("assets/demo.bin", 3), "");
+    var wire = writer.Header();
+    AssertEq(wire, Header);
+    AssertEq(writer.Header(), "");
+    wire = wire + writer.BeginAsset("assets/demo.bin", 3);
+    AssertEq(writer.AppendChunk(1, 3, ChunkDigest), "");
+    wire = wire + writer.AppendChunk(0, 3, ChunkDigest);
+    AssertEq(writer.AppendChunk(0, 3, ChunkDigest), "");
+    wire = wire + writer.EndAsset();
+    wire = wire + writer.BeginAsset("manifest.txt", 0);
+    wire = wire + writer.EndAsset();
+    AssertEq(writer.ContentSha256(), "");
+    wire = wire + writer.Seal();
+    AssertEq(writer.Seal(), "");
+    AssertEq(writer.ContentSha256(), GoldenRoot);
+    AssertEq(wire, GoldenWire());
+    const raw = wire.AsBytes();
+    AssertEq(writer.EmittedWireBytes(), raw.Len() as int64);
+
+    const reader = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    var index: int32 = 0;
+    while (index < raw.Len()) {
+        Assert(reader.Feed(raw.Slice(index, index + 1)));
+        index = index + 1;
+    }
+    Assert(reader.Feed(Bytes.New(0)));
+    AssertEq(reader.ContentSha256(), "");
+    AssertEq(reader.AssetCount(), 0);
+    AssertEq(reader.TotalBytes(), 0);
+    AssertEq(reader.ObservedWireBytes(), raw.Len() as int64);
+    Assert(reader.Finish());
+    AssertEq(reader.ContentSha256(), GoldenRoot);
+    AssertEq(reader.AssetCount(), 2);
+    AssertEq(reader.TotalBytes(), 3);
+    AssertEq(reader.Error(), "");
+    Assert(!reader.Finish());
+    Assert(!reader.Feed(Header.AsBytes()));
+}
+
+@Test
+fn ManifestWriterBudgetRefusalHasNoBuilderEffect() {
+    const expectedWire = Header + "A\ta\t0\nE\nZ\t1\t0\n";
+    const writer = UgcCore.CreateManifestExchangeWriter(expectedWire.Len() as int64);
+    var wire = writer.Header();
+    AssertEq(writer.BeginAsset("abcdefghijklmnop", 0), "");
+    AssertEq(writer.EmittedWireBytes(), Header.Len() as int64);
+    wire = wire + writer.BeginAsset("a", 0);
+    AssertEq(writer.AppendChunk(0, 1, ChunkDigest), "");
+    wire = wire + writer.EndAsset();
+    wire = wire + writer.Seal();
+    AssertEq(wire, expectedWire);
+    AssertEq(writer.ContentSha256(), "c8592ae4eb644244f9c14c1f198ab7ae32fe7c396a09607b1b17535421b53abb");
+    const invalid = UgcCore.CreateManifestExchangeWriter(0);
+    AssertEq(invalid.Header(), "");
+    const tooSmall = UgcCore.CreateManifestExchangeWriter(1);
+    AssertEq(tooSmall.Header(), "");
+    AssertEq(tooSmall.EmittedWireBytes(), 0);
+}
+
+@Test
+fn ManifestReaderControlsHeaderAndDelimiterRefusal() {
+    ExpectWireRefusal("be.ugc.manifest/2\n", "InvalidHeader");
+    ExpectWireRefusal("be.ugc.manifest/1\r\n", "InvalidByte");
+    ExpectWireRefusal(Header + "A\ta\t0\r\n", "InvalidByte");
+    ExpectWireRefusal(Header + "A\ta\t0\tbad\textra\n", "TooManyFields");
+    ExpectWireRefusal(Header + "\n", "InvalidRecord");
+    const bom = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    Assert(!bom.Feed(Crypto.HexDecodeBytes("efbbbf")));
+    AssertEq(bom.Error(), "InvalidByte");
+    const nul = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    Assert(!nul.Feed(Crypto.HexDecodeBytes("00")));
+    AssertEq(nul.Error(), "InvalidByte");
+}
+
+@Test
+fn ManifestReaderCanonicalNumberPathAndChunkRefusal() {
+    ExpectWireRefusal(Header + "A\ta\t9223372036854775808\n", "InvalidAsset");
+    ExpectWireRefusal(Header + "A\ta\t9223372036854775807\n", "InvalidAsset");
+    ExpectWireRefusal(Header + "A\ta\t01\n", "InvalidAsset");
+    ExpectWireRefusal(Header + "A\ta\t+1\n", "InvalidAsset");
+    ExpectWireRefusal(Header + "A\ta\t-1\n", "InvalidAsset");
+    ExpectWireRefusal(Header + "A\ta\t1.0\n", "InvalidAsset");
+    ExpectWireRefusal(Header + "A\t../a\t0\n", "InvalidAsset");
+    ExpectWireRefusal(Header + "A\ta\t3\nC\t1\t3\t" + ChunkDigest + "\n", "InvalidChunk");
+    ExpectWireRefusal(Header + "A\ta\t3\nC\t0\t3\tBA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD\n", "InvalidChunk");
+    ExpectWireRefusal(Header + "A\ta\t0\nE\nA\ta\t0\n", "InvalidAsset");
+}
+
+@Test
+fn ManifestReaderExplicitEofTrailingAndRootMismatch() {
+    const wire = GoldenWire();
+    const truncated = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    Assert(truncated.Feed(wire.Substr(0, wire.Len() - 1).AsBytes()));
+    Assert(!truncated.Finish());
+    AssertEq(truncated.Error(), "UnexpectedEnd");
+    AssertEq(truncated.ContentSha256(), "");
+
+    ExpectWireRefusal(wire + "x", "TrailingData");
+    const extra = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    Assert(extra.Feed(wire.AsBytes()));
+    Assert(!extra.Feed("x".AsBytes()));
+    AssertEq(extra.Error(), "TrailingData");
+    AssertEq(extra.ContentSha256(), "");
+
+    const wrong = UgcCore.CreateManifestExchangeReader(
+        "0000000000000000000000000000000000000000000000000000000000000000", 4096);
+    Assert(wrong.Feed(wire.AsBytes()));
+    Assert(!wrong.Finish());
+    AssertEq(wrong.Error(), "ManifestMismatch");
+    AssertEq(wrong.ContentSha256(), "");
+    const invalid = UgcCore.CreateManifestExchangeReader("bad", 4096);
+    AssertEq(invalid.Error(), "InvalidConfiguration");
+    Assert(!invalid.Feed(wire.AsBytes()));
+}
+
+@Test
+fn ManifestReaderWireLineFeedBudgetsAndExactSealCounts() {
+    const tooSmall = UgcCore.CreateManifestExchangeReader(GoldenRoot, (Header.Len() - 1) as int64);
+    Assert(!tooSmall.Feed(Header.AsBytes()));
+    AssertEq(tooSmall.Error(), "WireBudgetExceeded");
+    AssertEq(tooSmall.ObservedWireBytes(), 0);
+
+    const oversizedFeed = UgcCore.CreateManifestExchangeReader(GoldenRoot, 131072);
+    Assert(!oversizedFeed.Feed(Bytes.New(UgcCore.ManifestExchangeMaximumFeedBytes() + 1)));
+    AssertEq(oversizedFeed.Error(), "FeedLimitExceeded");
+    AssertEq(oversizedFeed.ObservedWireBytes(), 0);
+
+    const longLine = UgcCore.CreateManifestExchangeReader(GoldenRoot, 4096);
+    Assert(longLine.Feed(Header.AsBytes()));
+    var line = "x";
+    var index: int32 = 0;
+    while (index < 9) { line = line + line; index += 1; }
+    AssertEq(line.Len(), UgcCore.ManifestExchangeMaximumLineBytes());
+    Assert(!longLine.Feed((line + "x").AsBytes()));
+    AssertEq(longLine.Error(), "LineLimitExceeded");
+    AssertEq(longLine.ContentSha256(), "");
+    ExpectWireRefusal(GoldenWire().Replace("Z\t2\t3\n", "Z\t3\t3\n"), "InvalidSeal");
+    ExpectWireRefusal(GoldenWire().Replace("Z\t2\t3\n", "Z\t2\t4\n"), "InvalidSeal");
+}

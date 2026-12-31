@@ -1,0 +1,5 @@
+import "../../src/UgcCore.wang" as UgcCore;
+fn main() {
+    const reader = new UgcCore.ContentManifestExchangeReader {};
+    if (reader.Feed("x".AsBytes()) || reader.Finish() || reader.ContentSha256() != "") { Panic("Uninitialized reader admitted"); }
+}

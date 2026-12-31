@@ -1,0 +1,5 @@
+import "../../src/UgcCore.wang" as UgcCore;
+fn main() {
+    const writer = UgcCore.CreateManifestExchangeWriter(4096);
+    writer.Phase = 3;
+}

@@ -1,0 +1,4 @@
+build/
+.wang/
+*.wbc
+*.tmp

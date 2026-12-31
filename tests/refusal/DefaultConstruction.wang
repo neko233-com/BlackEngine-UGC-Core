@@ -1,0 +1,10 @@
+import "../../src/UgcCore.wang" as UgcCore;
+
+fn main() {
+    const builder = new UgcCore.ContentManifestBuilder {};
+    if (builder.BeginAsset("asset", 0) || builder.AppendChunk(0, 1, "0000000000000000000000000000000000000000000000000000000000000000") ||
+        builder.EndAsset() || builder.Seal() || builder.ContentSha256() != "") {
+        Panic("Uninitialized manifest admitted an operation");
+    }
+    Io.Println("uninitialized manifest denied");
+}

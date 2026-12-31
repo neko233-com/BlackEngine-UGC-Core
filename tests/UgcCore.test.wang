@@ -1,0 +1,132 @@
+import "../src/UgcCore.wang" as UgcCore;
+
+@Test
+fn CanonicalGoldenManifest() {
+    const builder = UgcCore.CreateContentManifestBuilder();
+    const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    AssertEq(builder.ContentSha256(), "");
+    Assert(builder.BeginAsset("assets/demo.bin", 3));
+    Assert(UgcCore.VerifyChunkBytes("abc".AsBytes(), 3, digest));
+    Assert(!UgcCore.VerifyChunkBytes("abd".AsBytes(), 3, digest));
+    Assert(builder.AppendChunk(0, 3, digest));
+    Assert(builder.EndAsset());
+    Assert(builder.BeginAsset("manifest.txt", 0));
+    Assert(builder.EndAsset());
+    Assert(builder.Seal());
+    AssertEq(builder.AssetCount(), 2);
+    AssertEq(builder.TotalBytes(), 3);
+    AssertEq(builder.ContentSha256(), "ecfb9e45c1a2b654296b90728d4695bd450887e542e3934af8d5fb5e3b27bd10");
+    Assert(!builder.Seal());
+    Assert(!builder.BeginAsset("z", 0));
+}
+
+@Test
+fn UnsafePathsAndAliasesRefused() {
+    Assert(UgcCore.IsPortableAssetPath("levels/zone-1.bin"));
+    Assert(!UgcCore.IsPortableAssetPath("../escape"));
+    Assert(!UgcCore.IsPortableAssetPath("/absolute"));
+    Assert(!UgcCore.IsPortableAssetPath("dir//asset"));
+    Assert(!UgcCore.IsPortableAssetPath("dir/"));
+    Assert(!UgcCore.IsPortableAssetPath("dir/../asset"));
+    Assert(!UgcCore.IsPortableAssetPath("dir/."));
+    Assert(!UgcCore.IsPortableAssetPath("dir/file."));
+    Assert(!UgcCore.IsPortableAssetPath("dir/File.bin"));
+    Assert(!UgcCore.IsPortableAssetPath("dir/con.txt"));
+    Assert(!UgcCore.IsPortableAssetPath("dir/lpt9.bin"));
+    Assert(!UgcCore.IsPortableAssetPath("c:/file"));
+    Assert(!UgcCore.IsPortableAssetPath("dir\\file"));
+    Assert(!UgcCore.IsPortableAssetPath("a b"));
+    Assert(!UgcCore.IsPortableAssetPath("a\tfile"));
+    const builder = UgcCore.CreateContentManifestBuilder();
+    Assert(!builder.Seal());
+    Assert(builder.BeginAsset("a", 0));
+    Assert(builder.EndAsset());
+    Assert(!builder.BeginAsset("a", 0));
+    Assert(!builder.BeginAsset("a/b", 0));
+    Assert(builder.BeginAsset("a-thing", 0));
+    Assert(builder.EndAsset());
+    Assert(!builder.BeginAsset("a/other", 0));
+    Assert(!builder.BeginAsset("0", 0));
+    Assert(builder.Seal());
+}
+
+@Test
+fn TransactionalDescriptorRefusalAndLargeOffsets() {
+    const builder = UgcCore.CreateContentManifestBuilder();
+    const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    Assert(!builder.BeginAsset("big", 8796093022209));
+    Assert(builder.BeginAsset("big", 8796093022208));
+    Assert(!builder.AppendChunk(1, 1048576, digest));
+    Assert(!builder.AppendChunk(0, 1048575, digest));
+    Assert(!builder.AppendChunk(0, 1048576, "bad"));
+    AssertEq(builder.PendingOffset(), 0);
+    Assert(!builder.EndAsset());
+    Assert(!builder.Seal());
+    Assert(!builder.BeginAsset("next", 0));
+    Assert(builder.AppendChunk(0, 1048576, digest));
+    AssertEq(builder.PendingOffset(), 1048576);
+    Assert(builder.AppendChunk(1048576, 1048576, digest));
+    AssertEq(builder.PendingOffset(), 2097152);
+    // Metadata-only sequence crosses signed 32-bit offset without any asset allocation.
+    var chunkIndex: int64 = 2;
+    while (chunkIndex < 2049) {
+        Assert(builder.AppendChunk(chunkIndex * 1048576, 1048576, digest));
+        chunkIndex = chunkIndex + 1;
+    }
+    AssertEq(builder.PendingOffset(), 2148532224);
+    Assert(!builder.AppendChunk(2147483647, 1048576, digest));
+    AssertEq(builder.PendingOffset(), 2148532224);
+    AssertEq(builder.AssetCount(), 0);
+    AssertEq(builder.TotalBytes(), 0);
+    AssertEq(builder.ContentSha256(), "");
+}
+
+@Test
+fn CanonicalChunkDivisionAndTamperDetection() {
+    const builder = UgcCore.CreateContentManifestBuilder();
+    const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    Assert(builder.BeginAsset("asset", 1048579));
+    Assert(!builder.AppendChunk(0, 3, digest));
+    Assert(builder.AppendChunk(0, 1048576, digest));
+    Assert(!builder.AppendChunk(1048576, 1, digest));
+    Assert(!builder.AppendChunk(1048576, 4, digest));
+    Assert(!builder.AppendChunk(0, 3, digest));
+    Assert(builder.AppendChunk(1048576, 3, digest));
+    Assert(!builder.AppendChunk(1048579, 1, digest));
+    Assert(builder.EndAsset());
+    Assert(builder.Seal());
+    AssertEq(builder.TotalBytes(), 1048579);
+    const second = UgcCore.CreateContentManifestBuilder();
+    Assert(second.BeginAsset("asset", 1048579));
+    Assert(second.AppendChunk(0, 1048576, digest));
+    Assert(second.AppendChunk(1048576, 3, "0000000000000000000000000000000000000000000000000000000000000000"));
+    Assert(second.EndAsset());
+    Assert(second.Seal());
+    Assert(second.ContentSha256() != builder.ContentSha256());
+    Assert(!UgcCore.VerifyChunkBytes("abc".AsBytes(), 4, digest));
+    Assert(!UgcCore.VerifyChunkBytes("".AsBytes(), 0, digest));
+}
+
+@Test
+fn IdentityScopesAreSeparateFromAuthority() {
+    const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const local = new UgcCore.UgcRevisionReference {
+        LocalPackageId: "offline-package", PublicAuthorId: "", Revision: 2, ContentSha256: digest
+    };
+    const remote = new UgcCore.UgcPublicationReference {
+        ProviderNamespace: "example", RemotePackageId: "public-id", Revision: 2, ContentSha256: digest
+    };
+    const invalid = new UgcCore.UgcRevisionReference {
+        LocalPackageId: "offline-package", PublicAuthorId: "someone@example.invalid", Revision: 0, ContentSha256: digest
+    };
+    const stale = new UgcCore.UgcPublicationReference {
+        ProviderNamespace: "another", RemotePackageId: "public-id", Revision: 1, ContentSha256: digest
+    };
+    Assert(UgcCore.IsValidRevisionReference(local));
+    Assert(UgcCore.IsValidPublicationReference(remote));
+    Assert(UgcCore.MatchesRevisionContent(remote, local));
+    Assert(!UgcCore.MatchesRevisionContent(stale, local));
+    Assert(!UgcCore.IsValidRevisionReference(invalid));
+    Assert(!UgcCore.IsOpaqueIdentifier("foo/bar"));
+    Assert(!UgcCore.IsSha256Digest("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
+}

@@ -1,0 +1,9 @@
+import "../../src/UgcCore.wang" as UgcCore;
+
+fn main() {
+    const builder = new UgcCore.ContentManifestBuilder {
+        Initialized: true, CurrentDigest: "forged", PreviousPath: "", ActivePath: "", ActiveBytes: 0,
+        ActiveOffset: 0, CompletedAssets: 1, CompletedBytes: 0, Sealed: false
+    };
+    Io.Println(builder.Seal());
+}

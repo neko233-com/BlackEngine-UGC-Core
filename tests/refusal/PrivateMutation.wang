@@ -1,0 +1,6 @@
+import "../../src/UgcCore.wang" as UgcCore;
+
+fn main() {
+    const builder = UgcCore.CreateContentManifestBuilder();
+    builder.Sealed = true;
+}

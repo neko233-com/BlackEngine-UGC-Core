@@ -1,0 +1,232 @@
+// A data-only, platform-independent UGC manifest contract.
+// The digest commits to canonical descriptors, not to author authority or entitlement.
+
+pub class UgcRevisionReference {
+    readonly LocalPackageId: string;
+    readonly PublicAuthorId: string;
+    readonly Revision: int64;
+    readonly ContentSha256: string;
+}
+
+pub class UgcPublicationReference {
+    readonly ProviderNamespace: string;
+    readonly RemotePackageId: string;
+    readonly Revision: int64;
+    readonly ContentSha256: string;
+}
+
+fn IsLowerAlphaNumeric(value: int32) -> bool {
+    return (value >= 97 && value <= 122) || (value >= 48 && value <= 57);
+}
+
+pub fn IsSha256Digest(value: string) -> bool {
+    if (value.Len() != 64) { return false; }
+    const raw = value.AsBytes();
+    if (raw.Len() != 64) { return false; }
+    var index: int32 = 0;
+    while (index < 64) {
+        const digit = raw[index] as int32;
+        if (!((digit >= 48 && digit <= 57) || (digit >= 97 && digit <= 102))) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+pub fn IsOpaqueIdentifier(value: string) -> bool {
+    const length = value.Len();
+    if (length < 1 || length > 128) { return false; }
+    const raw = value.AsBytes();
+    if (raw.Len() != length) { return false; }
+    if (!IsLowerAlphaNumeric(raw[0] as int32) ||
+        !IsLowerAlphaNumeric(raw[length - 1] as int32)) { return false; }
+    var index: int32 = 0;
+    while (index < length) {
+        const digit = raw[index] as int32;
+        if (!(IsLowerAlphaNumeric(digit) || digit == 45 || digit == 95 || digit == 46)) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+pub fn IsValidRevisionReference(reference: UgcRevisionReference) -> bool {
+    return IsOpaqueIdentifier(reference.LocalPackageId) &&
+        (reference.PublicAuthorId == "" || IsOpaqueIdentifier(reference.PublicAuthorId)) &&
+        reference.Revision > 0 && IsSha256Digest(reference.ContentSha256);
+}
+
+pub fn IsValidPublicationReference(reference: UgcPublicationReference) -> bool {
+    return IsOpaqueIdentifier(reference.ProviderNamespace) &&
+        IsOpaqueIdentifier(reference.RemotePackageId) && reference.Revision > 0 &&
+        IsSha256Digest(reference.ContentSha256);
+}
+
+pub fn MatchesRevisionContent(publication: UgcPublicationReference, revision: UgcRevisionReference) -> bool {
+    return IsValidPublicationReference(publication) && IsValidRevisionReference(revision) &&
+        publication.Revision == revision.Revision && publication.ContentSha256 == revision.ContentSha256;
+}
+
+fn IsReservedWindowsStem(stem: string) -> bool {
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul") {
+        return true;
+    }
+    if (stem.Len() != 4) { return false; }
+    const prefix = stem.Substr(0, 3);
+    if (prefix != "com" && prefix != "lpt") { return false; }
+    const raw = stem.AsBytes();
+    const digit = raw[3] as int32;
+    return digit >= 49 && digit <= 57;
+}
+
+pub fn IsPortableAssetPath(path: string) -> bool {
+    const length = path.Len();
+    if (length < 1 || length > 240) { return false; }
+    const raw = path.AsBytes();
+    if (raw.Len() != length) { return false; }
+    var index: int32 = 0;
+    var start: int32 = 0;
+    var firstDot: int32 = -1;
+    var segments: int32 = 0;
+    while (index <= length) {
+        var boundary = index == length;
+        if (!boundary) {
+            boundary = (raw[index] as int32) == 47;
+        }
+        if (boundary) {
+            const size = index - start;
+            if (size < 1 || size > 120 || segments >= 16) { return false; }
+            if ((raw[start] as int32) == 46 || (raw[index - 1] as int32) == 46) { return false; }
+            var stemSize = size;
+            if (firstDot >= 0) { stemSize = firstDot - start; }
+            if (IsReservedWindowsStem(path.Substr(start, stemSize))) { return false; }
+            segments = segments + 1;
+            start = index + 1;
+            firstDot = -1;
+        } else {
+            const digit = raw[index] as int32;
+            if (!(IsLowerAlphaNumeric(digit) || digit == 45 || digit == 95 || digit == 46)) {
+                return false;
+            }
+            if (digit == 46 && firstDot < 0) { firstDot = index; }
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+// Segment-first order: end-of-path < slash < other ASCII bytes.
+// Consequently all children of a path are contiguous, and a prior file
+// cannot also be a directory. Caller must supply sorted canonical paths.
+fn PathRank(digit: int32) -> int32 {
+    if (digit == 47) { return 1; }
+    return digit;
+}
+
+fn IsStrictlyLaterPath(previous: string, next: string) -> bool {
+    if (previous == "") { return true; }
+    const left = previous.AsBytes();
+    const right = next.AsBytes();
+    var index: int32 = 0;
+    while (index < left.Len() && index < right.Len()) {
+        const first = PathRank(left[index] as int32);
+        const second = PathRank(right[index] as int32);
+        if (first != second) { return first < second; }
+        index = index + 1;
+    }
+    if (left.Len() >= right.Len()) { return false; }
+    // Reject a file/directory collision rather than admitting a child.
+    return (right[index] as int32) != 47;
+}
+
+pub fn ManifestSchemaVersion() -> int32 { return 1; }
+pub fn ManifestChunkBytes() -> int64 { return 1048576; }
+pub fn ManifestMaximumBytes() -> int64 { return 8796093022208; }
+pub fn ManifestMaximumAssets() -> int64 { return 1000000; }
+
+pub fn VerifyChunkBytes(payload: bytes, expectedByteCount: int64, digest: string) -> bool {
+    if (expectedByteCount < 1 || expectedByteCount > ManifestChunkBytes() ||
+        !IsSha256Digest(digest)) { return false; }
+    if ((payload.Len() as int64) != expectedByteCount) { return false; }
+    return Crypto.Sha256Hex(Crypto.HexEncode(payload)) == digest;
+}
+
+fn StepDigest(previous: string, record: string) -> string {
+    return Crypto.Sha256("be.ugc.step/1\n" + previous + "\n" + record);
+}
+
+pub class ContentManifestBuilder {
+    private Initialized: bool;
+    private CurrentDigest: string;
+    private PreviousPath: string;
+    private ActivePath: string;
+    private ActiveBytes: int64;
+    private ActiveOffset: int64;
+    private CompletedAssets: int64;
+    private CompletedBytes: int64;
+    private Sealed: bool;
+
+    pub fn BeginAsset(path: string, byteCount: int64) -> bool {
+        if (!self.Initialized || self.Sealed || self.ActivePath != "" || self.CompletedAssets >= ManifestMaximumAssets() ||
+            byteCount < 0 || byteCount > ManifestMaximumBytes() - self.CompletedBytes ||
+            !IsPortableAssetPath(path) || !IsStrictlyLaterPath(self.PreviousPath, path)) { return false; }
+        self.CurrentDigest = StepDigest(self.CurrentDigest, "A\t" + path + "\t" + ToString(byteCount));
+        self.ActivePath = path;
+        self.ActiveBytes = byteCount;
+        self.ActiveOffset = 0;
+        return true;
+    }
+
+    // Descriptor admission only. Hash actual payload bytes separately before trust.
+    pub fn AppendChunk(offset: int64, byteCount: int64, digest: string) -> bool {
+        if (!self.Initialized || self.Sealed || self.ActivePath == "" || offset != self.ActiveOffset ||
+            byteCount < 1 || !IsSha256Digest(digest)) { return false; }
+        const remaining = self.ActiveBytes - self.ActiveOffset;
+        var required = remaining;
+        if (required > ManifestChunkBytes()) { required = ManifestChunkBytes(); }
+        if (byteCount != required) { return false; }
+        self.CurrentDigest = StepDigest(self.CurrentDigest,
+            "C\t" + ToString(offset) + "\t" + ToString(byteCount) + "\t" + digest);
+        self.ActiveOffset = offset + byteCount;
+        return true;
+    }
+
+    pub fn EndAsset() -> bool {
+        if (!self.Initialized || self.Sealed || self.ActivePath == "" || self.ActiveOffset != self.ActiveBytes) { return false; }
+        self.CurrentDigest = StepDigest(self.CurrentDigest, "E");
+        self.PreviousPath = self.ActivePath;
+        self.CompletedAssets = self.CompletedAssets + 1;
+        self.CompletedBytes = self.CompletedBytes + self.ActiveBytes;
+        self.ActivePath = "";
+        self.ActiveBytes = 0;
+        self.ActiveOffset = 0;
+        return true;
+    }
+
+    pub fn Seal() -> bool {
+        if (!self.Initialized || self.Sealed || self.ActivePath != "" || self.CompletedAssets < 1) { return false; }
+        self.CurrentDigest = StepDigest(self.CurrentDigest,
+            "Z\t" + ToString(self.CompletedAssets) + "\t" + ToString(self.CompletedBytes));
+        self.Sealed = true;
+        return true;
+    }
+
+    pub fn ContentSha256() -> string {
+        if (!self.Initialized || !self.Sealed) { return ""; }
+        return self.CurrentDigest;
+    }
+
+    pub fn AssetCount() -> int64 { return self.CompletedAssets; }
+    pub fn TotalBytes() -> int64 { return self.CompletedBytes; }
+    pub fn PendingOffset() -> int64 { return self.ActiveOffset; }
+}
+
+pub fn CreateContentManifestBuilder() -> ContentManifestBuilder {
+    return new ContentManifestBuilder {
+        Initialized: true, CurrentDigest: Crypto.Sha256("be.ugc.manifest/1\n"),
+        PreviousPath: "", ActivePath: "", ActiveBytes: 0, ActiveOffset: 0,
+        CompletedAssets: 0, CompletedBytes: 0, Sealed: false
+    };
+}

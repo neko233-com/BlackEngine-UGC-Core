@@ -230,3 +230,188 @@ pub fn CreateContentManifestBuilder() -> ContentManifestBuilder {
         CompletedAssets: 0, CompletedBytes: 0, Sealed: false
     };
 }
+
+// Independently reusable catalog metadata. These are data commitments,
+// never publication, moderation, content-safety or entitlement authority.
+pub enum UgcRequestedVisibility {
+    Unknown = 0,
+    Private = 1,
+    Unlisted = 2,
+    Public = 3
+}
+
+pub enum UgcModerationState {
+    Unknown = 0,
+    Pending = 1,
+    Approved = 2,
+    Rejected = 3,
+    Removed = 4
+}
+
+// Offline/local authoring can use metadata without any provider or remote ID.
+// Text is preserved exactly, not interpreted as markup, normalized, or filtered
+// for policy. Public pseudonyms only; callers must never put personal data here.
+pub class UgcCatalogMetadata {
+    readonly Title: string;
+    readonly Summary: string;
+    readonly CategoryId: string;
+    readonly DisplayLocale: string;
+    readonly PublicAuthorId: string;
+}
+
+fn IsDisplayText(value: string, maxScalars: int32, maxBytes: int32, allowLineFeed: bool, required: bool) -> bool {
+    const scalarCount = value.Len();
+    if (scalarCount > maxScalars || (required && scalarCount < 1)) { return false; }
+    const raw = value.AsBytes();
+    if (raw.Len() > maxBytes) { return false; }
+    var substantive = false;
+    var index: int32 = 0;
+    while (index < raw.Len()) {
+        const digit = raw[index] as int32;
+        if ((digit < 32 && !(allowLineFeed && digit == 10)) || digit == 127) { return false; }
+        // UTF-8 C1 controls U+0080..U+009F are excluded as well.
+        if (digit == 194 && index + 1 < raw.Len()) {
+            const next = raw[index + 1] as int32;
+            if (next >= 128 && next <= 159) { return false; }
+        }
+        // Reject a UTF-8 BOM within display text; normal text otherwise
+        // remains byte exact, including combining marks and non-Latin scripts.
+        if (digit == 239 && index + 2 < raw.Len() &&
+            (raw[index + 1] as int32) == 187 && (raw[index + 2] as int32) == 191) { return false; }
+        if (digit != 32 && digit != 10) { substantive = true; }
+        index = index + 1;
+    }
+    return !required || substantive;
+}
+
+// Optional ASCII lowercase locale label, bounded shape subset (not full
+// BCP47 validation, canonicalization or fallback). Empty means unspecified.
+pub fn IsDisplayLocale(value: string) -> bool {
+    if (value == "") { return true; }
+    const length = value.Len();
+    if (length < 2 || length > 35) { return false; }
+    const raw = value.AsBytes();
+    if (raw.Len() != length) { return false; }
+    var first = true;
+    var segmentLength: int32 = 0;
+    var index: int32 = 0;
+    while (index < length) {
+        const digit = raw[index] as int32;
+        if (digit == 45) {
+            if (segmentLength < 1 || (first && segmentLength < 2)) { return false; }
+            first = false;
+            segmentLength = 0;
+        } else {
+            const letter = digit >= 97 && digit <= 122;
+            const number = digit >= 48 && digit <= 57;
+            if (!(letter || (!first && number))) { return false; }
+            segmentLength = segmentLength + 1;
+            if (segmentLength > 8) { return false; }
+        }
+        index = index + 1;
+    }
+    return segmentLength > 0 && (!first || segmentLength >= 2);
+}
+
+pub fn IsValidCatalogMetadata(metadata: UgcCatalogMetadata) -> bool {
+    return IsDisplayText(metadata.Title, 128, 512, false, true) &&
+        IsDisplayText(metadata.Summary, 2048, 8192, true, false) &&
+        IsOpaqueIdentifier(metadata.CategoryId) && IsDisplayLocale(metadata.DisplayLocale) &&
+        (metadata.PublicAuthorId == "" || IsOpaqueIdentifier(metadata.PublicAuthorId));
+}
+
+// Distinct metadata commitment, not the content manifest identity. Hex fields
+// preserve exact UTF-8 and make the ASCII/LF grammar unambiguous even for text
+// containing LF or non-Latin scripts.
+pub fn CatalogMetadataSha256(metadata: UgcCatalogMetadata) -> string {
+    if (!IsValidCatalogMetadata(metadata)) { return ""; }
+    return Crypto.Sha256("be.ugc.catalog-metadata/1\n" + Crypto.HexEncode(metadata.Title) + "\n" +
+        Crypto.HexEncode(metadata.Summary) + "\n" + metadata.CategoryId + "\n" +
+        metadata.DisplayLocale + "\n" + metadata.PublicAuthorId);
+}
+
+fn VisibilityCode(value: UgcRequestedVisibility) -> string {
+    if (value == UgcRequestedVisibility.Private) { return "private"; }
+    if (value == UgcRequestedVisibility.Unlisted) { return "unlisted"; }
+    if (value == UgcRequestedVisibility.Public) { return "public"; }
+    return "";
+}
+
+// Requested visibility and catalog revision are independent of content
+// revision. This reference represents a requested catalog entry, not access.
+pub class UgcCatalogReference {
+    readonly Publication: UgcPublicationReference;
+    readonly CatalogRevision: int64;
+    readonly MetadataSha256: string;
+    readonly RequestedVisibility: UgcRequestedVisibility;
+}
+
+pub fn IsValidCatalogReference(reference: UgcCatalogReference) -> bool {
+    return IsValidPublicationReference(reference.Publication) && reference.CatalogRevision > 0 &&
+        IsSha256Digest(reference.MetadataSha256) && VisibilityCode(reference.RequestedVisibility) != "";
+}
+
+pub fn CatalogReferenceSha256(reference: UgcCatalogReference) -> string {
+    if (!IsValidCatalogReference(reference)) { return ""; }
+    const visibility = VisibilityCode(reference.RequestedVisibility);
+    return Crypto.Sha256("be.ugc.catalog-reference/1\n" + reference.Publication.ProviderNamespace + "\n" +
+        reference.Publication.RemotePackageId + "\n" + ToString(reference.Publication.Revision) + "\n" +
+        reference.Publication.ContentSha256 + "\n" + ToString(reference.CatalogRevision) + "\n" +
+        reference.MetadataSha256 + "\n" + visibility);
+}
+
+pub fn CatalogMatchesMetadata(reference: UgcCatalogReference, metadata: UgcCatalogMetadata) -> bool {
+    if (!IsValidCatalogReference(reference)) { return false; }
+    const digest = CatalogMetadataSha256(metadata);
+    return digest != "" && reference.MetadataSha256 == digest;
+}
+
+fn ModerationCode(value: UgcModerationState) -> string {
+    if (value == UgcModerationState.Pending) { return "pending"; }
+    if (value == UgcModerationState.Approved) { return "approved"; }
+    if (value == UgcModerationState.Rejected) { return "rejected"; }
+    if (value == UgcModerationState.Removed) { return "removed"; }
+    return "";
+}
+
+// A reference to a claimed external authority decision, not a grant. The
+// authenticated server must independently verify authority, evidence, current
+// policy, decision sequence/ID, revocation, signature, ownership and access.
+pub class UgcModerationReference {
+    readonly ProviderNamespace: string;
+    readonly CatalogSha256: string;
+    readonly AuthorityNamespace: string;
+    readonly PolicyId: string;
+    readonly PolicyRevision: int64;
+    readonly DecisionId: string;
+    readonly DecisionSequence: int64;
+    readonly State: UgcModerationState;
+    readonly EvidenceSha256: string;
+}
+
+pub fn IsValidModerationReference(reference: UgcModerationReference) -> bool {
+    return IsOpaqueIdentifier(reference.ProviderNamespace) && IsSha256Digest(reference.CatalogSha256) &&
+        IsOpaqueIdentifier(reference.AuthorityNamespace) && IsOpaqueIdentifier(reference.PolicyId) &&
+        reference.PolicyRevision > 0 && IsOpaqueIdentifier(reference.DecisionId) &&
+        reference.DecisionSequence > 0 && ModerationCode(reference.State) != "" &&
+        IsSha256Digest(reference.EvidenceSha256);
+}
+
+pub fn ModerationReferenceSha256(reference: UgcModerationReference) -> string {
+    if (!IsValidModerationReference(reference)) { return ""; }
+    return Crypto.Sha256("be.ugc.moderation-reference/1\n" + reference.ProviderNamespace + "\n" +
+        reference.CatalogSha256 + "\n" + reference.AuthorityNamespace + "\n" +
+        reference.PolicyId + "\n" + ToString(reference.PolicyRevision) + "\n" +
+        reference.DecisionId + "\n" + ToString(reference.DecisionSequence) + "\n" +
+        ModerationCode(reference.State) + "\n" + reference.EvidenceSha256);
+}
+
+// Structural scope equality only. Never authorize listing or serving content
+// based solely on any state or on successful equality; authority and freshness
+// are external. Metadata/visibility/revision/provider changes invalidate scope.
+pub fn ModerationMatchesCatalog(reference: UgcModerationReference, catalog: UgcCatalogReference) -> bool {
+    if (!IsValidModerationReference(reference) || !IsValidCatalogReference(catalog) ||
+        reference.ProviderNamespace != catalog.Publication.ProviderNamespace) { return false; }
+    const digest = CatalogReferenceSha256(catalog);
+    return digest != "" && reference.CatalogSha256 == digest;
+}

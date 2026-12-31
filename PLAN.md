@@ -8,7 +8,8 @@
 - [x] Qualified Wang 1.1.0 macOS ARM64 strict/source/WBC/native entrypoints; 5/5 each, and three actual private-state mutation/explicit and default construction compile refusals. Source/compiler/target evidence in README; independent installed-consumer and other targets remain separate.
 - [x] Independent source review verified all 16 R4 file SHA256 values and constructor guards before actual scoped execution. Maintainer publication review remains separate.
 - [ ] Bounded canonical manifest envelope codec/parser with malformed/duplicate field refusal, streaming callback/quota, canonical binary or defined UTF-8 wire profile; separately version and test cross-target interoperability. Current core operates on descriptors, not a wire parser.
-- [ ] Signed publication envelope, dependency/engine compatibility manifest contract, authoritative provenance and moderation references; verified server signature and key rotation in adapter, not in core hash.
+- [x] Add independent pure catalog display metadata and exact catalog/claimed moderation references with requested visibility, separate catalog revision, bounded UTF-8 commitment and stale-scope checks; five tiny synthetic tests. No public listing/access/approval or authority. Actual new group only on official Wang 1.1.0 Mac ARM64: strict37/1/0 and five each Source/WBC/native (15 passes, no failed/skipped/unsupported), exact old source prefix unchanged, previous group not rerun. No authority or installed/other-target claim.
+- [ ] Signed publication envelope, dependency/engine compatibility manifest contract, authoritative provenance, verified server moderation decisions, signatures/key rotation, localized metadata bundles and actual policy enforcement in separate adapters, not in Core hash.
 
 ## Optional Local
 

@@ -1,0 +1,159 @@
+import "../src/UgcCore.wang" as UgcCore;
+
+fn Metadata(title: string, summary: string, category: string, locale: string, author: string) -> UgcCore.UgcCatalogMetadata {
+    return new UgcCore.UgcCatalogMetadata {
+        Title: title, Summary: summary, CategoryId: category, DisplayLocale: locale, PublicAuthorId: author
+    };
+}
+
+fn GoldenMetadata() -> UgcCore.UgcCatalogMetadata {
+    return Metadata("迷你关卡", "A level\n小世界", "levels", "zh-cn", "creator-7");
+}
+
+fn Catalog(provider: string, packageId: string, contentRevision: int64, contentDigest: string,
+    catalogRevision: int64, metadataDigest: string, visibility: UgcCore.UgcRequestedVisibility) -> UgcCore.UgcCatalogReference {
+    return new UgcCore.UgcCatalogReference {
+        Publication: new UgcCore.UgcPublicationReference {
+            ProviderNamespace: provider, RemotePackageId: packageId, Revision: contentRevision, ContentSha256: contentDigest
+        },
+        CatalogRevision: catalogRevision, MetadataSha256: metadataDigest, RequestedVisibility: visibility
+    };
+}
+
+fn GoldenCatalog() -> UgcCore.UgcCatalogReference {
+    return Catalog("provider-a", "package-a", 7, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3,
+        "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f", UgcCore.UgcRequestedVisibility.Public);
+}
+
+fn Moderation(provider: string, catalogDigest: string, authority: string, policyRevision: int64,
+    sequence: int64, state: UgcCore.UgcModerationState, evidence: string) -> UgcCore.UgcModerationReference {
+    return new UgcCore.UgcModerationReference {
+        ProviderNamespace: provider, CatalogSha256: catalogDigest, AuthorityNamespace: authority,
+        PolicyId: "ugc-policy", PolicyRevision: policyRevision, DecisionId: "decision-8",
+        DecisionSequence: sequence, State: state, EvidenceSha256: evidence
+    };
+}
+
+fn GoldenModeration() -> UgcCore.UgcModerationReference {
+    return Moderation("provider-a", "1a00e4edaf24972435d1abb7bf219173a996acdf66749da0f8490d7c65374b96", "review-service", 2, 4,
+        UgcCore.UgcModerationState.Approved, "0000000000000000000000000000000000000000000000000000000000000000");
+}
+
+@Test
+fn CatalogMetadataExactUnicodeCommitmentAndBounds() {
+    const metadata = GoldenMetadata();
+    Assert(UgcCore.IsValidCatalogMetadata(metadata));
+    AssertEq(UgcCore.CatalogMetadataSha256(metadata), "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f");
+    Assert(UgcCore.IsValidCatalogMetadata(Metadata("Local draft", "", "levels", "", "")));
+    const composed = Metadata("Café", "", "levels", "fr", "");
+    const decomposed = Metadata("Cafe" + Crypto.HexDecode("cc81"), "", "levels", "fr", "");
+    Assert(UgcCore.IsValidCatalogMetadata(composed));
+    Assert(UgcCore.IsValidCatalogMetadata(decomposed));
+    Assert(UgcCore.CatalogMetadataSha256(composed) != UgcCore.CatalogMetadataSha256(decomposed));
+
+    var boundedTitle = "";
+    var index: int32 = 0;
+    while (index < 128) { boundedTitle = boundedTitle + "中"; index = index + 1; }
+    Assert(UgcCore.IsValidCatalogMetadata(Metadata(boundedTitle, "", "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata(boundedTitle + "中", "", "levels", "", "")));
+
+    var summary = "a";
+    index = 0;
+    while (index < 11) { summary = summary + summary; index = index + 1; }
+    Assert(UgcCore.IsValidCatalogMetadata(Metadata("Title", summary, "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata("Title", summary + "a", "levels", "", "")));
+}
+
+@Test
+fn DisplayTextAndLocaleRefusalsAreExplicit() {
+    Assert(UgcCore.IsDisplayLocale(""));
+    Assert(UgcCore.IsDisplayLocale("zh-hans-cn"));
+    Assert(UgcCore.IsDisplayLocale("en-001"));
+    Assert(UgcCore.IsDisplayLocale("und"));
+    Assert(!UgcCore.IsDisplayLocale("EN-us"));
+    Assert(!UgcCore.IsDisplayLocale("zh_CN"));
+    Assert(!UgcCore.IsDisplayLocale("x"));
+    Assert(!UgcCore.IsDisplayLocale("en--us"));
+    Assert(!UgcCore.IsDisplayLocale("en-"));
+    Assert(!UgcCore.IsDisplayLocale("en-123456789"));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata("   ", "", "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata("T\nX", "", "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata("Title", "a\r\nb", "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata("Title", Crypto.HexDecode("00"), "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata("Title", Crypto.HexDecode("c280"), "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata(Crypto.HexDecode("efbbbf") + "Title", "", "levels", "", "")));
+    Assert(!UgcCore.IsValidCatalogMetadata(Metadata("Title", "", "../levels", "", "")));
+    AssertEq(UgcCore.CatalogMetadataSha256(Metadata("Title", "", "levels", "", "user@example.invalid")), "");
+}
+
+@Test
+fn CatalogCommitmentBindsSeparateRevisionAndVisibility() {
+    const reference = GoldenCatalog();
+    Assert(UgcCore.IsValidCatalogReference(reference));
+    Assert(UgcCore.CatalogMatchesMetadata(reference, GoldenMetadata()));
+    AssertEq(UgcCore.CatalogReferenceSha256(reference), "1a00e4edaf24972435d1abb7bf219173a996acdf66749da0f8490d7c65374b96");
+    Assert(!UgcCore.CatalogMatchesMetadata(reference, Metadata("Other title", "A level\n小世界", "levels", "zh-cn", "creator-7")));
+    const rev = Catalog("provider-a", "package-a", 7, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 4, "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f", UgcCore.UgcRequestedVisibility.Public);
+    const visibility = Catalog("provider-a", "package-a", 7, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3, "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f", UgcCore.UgcRequestedVisibility.Unlisted);
+    const content = Catalog("provider-a", "package-a", 8, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3, "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f", UgcCore.UgcRequestedVisibility.Public);
+    Assert(UgcCore.CatalogReferenceSha256(rev) != UgcCore.CatalogReferenceSha256(reference));
+    Assert(UgcCore.CatalogReferenceSha256(visibility) != UgcCore.CatalogReferenceSha256(reference));
+    Assert(UgcCore.CatalogReferenceSha256(content) != UgcCore.CatalogReferenceSha256(reference));
+}
+
+@Test
+fn ModerationReferenceIsExactScopeNotAuthorization() {
+    const catalog = GoldenCatalog();
+    const decision = GoldenModeration();
+    Assert(UgcCore.IsValidModerationReference(decision));
+    AssertEq(UgcCore.ModerationReferenceSha256(decision), "3982e1158541800e1011198703f3a6515b2a77734e0c9753127427b59505bf52");
+    Assert(UgcCore.ModerationMatchesCatalog(decision, catalog));
+
+    const pending = Moderation("provider-a", "1a00e4edaf24972435d1abb7bf219173a996acdf66749da0f8490d7c65374b96", "review-service", 2, 4,
+        UgcCore.UgcModerationState.Pending, decision.EvidenceSha256);
+    const removed = Moderation("provider-a", "1a00e4edaf24972435d1abb7bf219173a996acdf66749da0f8490d7c65374b96", "review-service", 2, 5,
+        UgcCore.UgcModerationState.Removed, decision.EvidenceSha256);
+    // All states may structurally match; this API never authorizes access.
+    Assert(UgcCore.ModerationMatchesCatalog(pending, catalog));
+    Assert(UgcCore.ModerationMatchesCatalog(removed, catalog));
+    Assert(UgcCore.ModerationReferenceSha256(pending) != UgcCore.ModerationReferenceSha256(decision));
+    Assert(UgcCore.ModerationReferenceSha256(removed) != UgcCore.ModerationReferenceSha256(decision));
+
+    const changedMetadata = UgcCore.CatalogMetadataSha256(Metadata("Changed", "", "levels", "zh-cn", "creator-7"));
+    Assert(!UgcCore.ModerationMatchesCatalog(decision, Catalog("provider-a", "package-a", 7, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3,
+        changedMetadata, UgcCore.UgcRequestedVisibility.Public)));
+    Assert(!UgcCore.ModerationMatchesCatalog(decision, Catalog("provider-a", "package-a", 7, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 4,
+        "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f", UgcCore.UgcRequestedVisibility.Public)));
+    Assert(!UgcCore.ModerationMatchesCatalog(decision, Catalog("provider-a", "package-a", 7, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3,
+        "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f", UgcCore.UgcRequestedVisibility.Private)));
+    Assert(!UgcCore.ModerationMatchesCatalog(decision, Catalog("provider-b", "package-a", 7, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3,
+        "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f", UgcCore.UgcRequestedVisibility.Public)));
+}
+
+@Test
+fn MalformedCatalogAndModerationDoNotProduceCommitments() {
+    const content = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const md = "c5bd27b3a7de6034ccf63c6b3941352d5a6d32dd665a9e27e762a2bf0faa1d3f";
+    const invalidVisibility = Catalog("provider-a", "package-a", 7, content, 3, md, UgcCore.UgcRequestedVisibility.Unknown);
+    const invalidRevision = Catalog("provider-a", "package-a", 7, content, 0, md, UgcCore.UgcRequestedVisibility.Public);
+    AssertEq(UgcCore.CatalogReferenceSha256(invalidVisibility), "");
+    AssertEq(UgcCore.CatalogReferenceSha256(invalidRevision), "");
+    Assert(!UgcCore.CatalogMatchesMetadata(invalidVisibility, GoldenMetadata()));
+    const digest = "1a00e4edaf24972435d1abb7bf219173a996acdf66749da0f8490d7c65374b96";
+    AssertEq(UgcCore.ModerationReferenceSha256(Moderation("provider-a", digest, "review-service", 2, 0,
+        UgcCore.UgcModerationState.Approved, content)), "");
+    AssertEq(UgcCore.ModerationReferenceSha256(Moderation("provider-a", digest, "review-service", 0, 4,
+        UgcCore.UgcModerationState.Approved, content)), "");
+    AssertEq(UgcCore.ModerationReferenceSha256(Moderation("provider-a", digest, "review-service", 2, 4,
+        UgcCore.UgcModerationState.Unknown, content)), "");
+    AssertEq(UgcCore.ModerationReferenceSha256(Moderation("provider-a", digest, "../authority", 2, 4,
+        UgcCore.UgcModerationState.Approved, content)), "");
+    AssertEq(UgcCore.ModerationReferenceSha256(Moderation("provider-a", digest, "review-service", 2, 4,
+        UgcCore.UgcModerationState.Approved, "bad")), "");
+    const differentEvidence = Moderation("provider-a", digest, "review-service", 2, 4,
+        UgcCore.UgcModerationState.Approved, content);
+    Assert(UgcCore.ModerationMatchesCatalog(differentEvidence, GoldenCatalog()));
+    Assert(UgcCore.ModerationReferenceSha256(differentEvidence) != UgcCore.ModerationReferenceSha256(GoldenModeration()));
+    const foreign = Moderation("another", digest, "review-service", 2, 4, UgcCore.UgcModerationState.Approved, content);
+    Assert(!UgcCore.ModerationMatchesCatalog(foreign, GoldenCatalog()));
+}

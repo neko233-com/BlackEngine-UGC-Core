@@ -1,0 +1,6 @@
+import "../../src/UgcCore.wang" as UgcCore;
+
+fn main() {
+    const impact = new UgcCore.UgcDependencyImpact {};
+    if (impact.IsValid() || impact.GraphSha256() != "") { Panic("Uninitialized impact admitted"); }
+}

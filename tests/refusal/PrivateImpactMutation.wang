@@ -1,0 +1,8 @@
+import "../../src/UgcCore.wang" as UgcCore;
+
+fn main() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(1, 0);
+    const changed: List<int32> = List.New();
+    const result = UgcCore.PlanDependencyImpact(graph, changed);
+    result.Valid = true;
+}

@@ -1,0 +1,158 @@
+import "../src/UgcCore.wang" as UgcCore;
+
+const Digest: string = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+fn Node(packageId: string, revision: int64) -> UgcCore.UgcPublicationReference {
+    return new UgcCore.UgcPublicationReference {
+        ProviderNamespace: "provider-a", RemotePackageId: packageId,
+        Revision: revision, ContentSha256: Digest
+    };
+}
+
+fn FillDiamond(graph: UgcCore.UgcResolvedDependencyGraphBuilder) {
+    Assert(graph.AddNode(Node("package-a", 1)));
+    Assert(graph.AddNode(Node("package-b", 1)));
+    Assert(graph.AddNode(Node("package-c", 1)));
+    Assert(graph.AddNode(Node("package-d", 1)));
+    Assert(graph.AddDependency(1, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.AddDependency(2, 0, UgcCore.UgcResolvedDependencyKind.SelectedOptional));
+    Assert(graph.AddDependency(3, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.AddDependency(3, 2, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.Seal(3));
+}
+
+fn Seeds(first: int32) -> List<int32> {
+    const result: List<int32> = List.New();
+    result.Push(first);
+    return result;
+}
+
+@Test
+fn ImpactFiltersExistingActivationAndReverseDeactivation() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(4, 4);
+    FillDiamond(graph);
+    AssertEq(graph.ActivationIndex(0), 0);
+    AssertEq(graph.ActivationIndex(1), 2);
+    AssertEq(graph.ActivationIndex(2), 1);
+    AssertEq(graph.ActivationIndex(3), 3);
+    const digest = graph.GraphSha256();
+    const impact = UgcCore.PlanDependencyImpact(graph, Seeds(1));
+    Assert(impact.IsValid());
+    AssertEq(impact.GraphSha256(), digest);
+    AssertEq(impact.Count(), 2);
+    AssertEq(impact.ActivationIndex(0), 1);
+    AssertEq(impact.ActivationIndex(1), 3);
+    AssertEq(impact.DeactivationIndex(0), 3);
+    AssertEq(impact.DeactivationIndex(1), 1);
+    AssertEq(impact.ActivationIndex(-1), -1);
+    AssertEq(impact.DeactivationIndex(2), -1);
+
+    const all = UgcCore.PlanDependencyImpact(graph, Seeds(0));
+    AssertEq(all.Count(), 4);
+    AssertEq(all.ActivationIndex(0), 0);
+    AssertEq(all.ActivationIndex(1), 2);
+    AssertEq(all.ActivationIndex(2), 1);
+    AssertEq(all.ActivationIndex(3), 3);
+    AssertEq(all.DeactivationIndex(0), 3);
+    AssertEq(all.DeactivationIndex(3), 0);
+    AssertEq(graph.GraphSha256(), digest);
+    AssertEq(graph.NodeCount(), 4);
+    AssertEq(graph.EdgeCount(), 4);
+}
+
+@Test
+fn MultipleSeedDiamondDeduplicatesAndDoesNotRetainCallerList() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(4, 4);
+    FillDiamond(graph);
+    const changed = Seeds(1);
+    changed.Push(2);
+    const impact = UgcCore.PlanDependencyImpact(graph, changed);
+    Assert(impact.IsValid());
+    AssertEq(impact.Count(), 3);
+    AssertEq(impact.ActivationIndex(0), 2);
+    AssertEq(impact.ActivationIndex(1), 1);
+    AssertEq(impact.ActivationIndex(2), 3);
+    AssertEq(impact.DeactivationIndex(0), 3);
+    AssertEq(impact.DeactivationIndex(1), 1);
+    AssertEq(impact.DeactivationIndex(2), 2);
+    AssertEq(changed.Len(), 2);
+    AssertEq(changed.Get(0), 1);
+    AssertEq(changed.Get(1), 2);
+    changed.Set(0, 0);
+    AssertEq(impact.Count(), 3);
+    AssertEq(impact.ActivationIndex(0), 2);
+
+    const rootOnly = UgcCore.PlanDependencyImpact(graph, Seeds(3));
+    AssertEq(rootOnly.Count(), 1);
+    AssertEq(rootOnly.ActivationIndex(0), 3);
+}
+
+@Test
+fn EmptyAndMalformedSeedSetsAreExplicit() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(4, 4);
+    FillDiamond(graph);
+    const empty: List<int32> = List.New();
+    const noWork = UgcCore.PlanDependencyImpact(graph, empty);
+    Assert(noWork.IsValid());
+    AssertEq(noWork.GraphSha256(), graph.GraphSha256());
+    AssertEq(noWork.Count(), 0);
+    AssertEq(noWork.ActivationIndex(0), -1);
+
+    const duplicate = Seeds(1);
+    duplicate.Push(1);
+    const invalid = UgcCore.PlanDependencyImpact(graph, duplicate);
+    Assert(!invalid.IsValid());
+    AssertEq(invalid.GraphSha256(), "");
+    AssertEq(invalid.Count(), 0);
+    AssertEq(invalid.ActivationIndex(0), -1);
+    const reorder = Seeds(2);
+    reorder.Push(1);
+    Assert(!UgcCore.PlanDependencyImpact(graph, reorder).IsValid());
+    Assert(!UgcCore.PlanDependencyImpact(graph, Seeds(-1)).IsValid());
+    Assert(!UgcCore.PlanDependencyImpact(graph, Seeds(4)).IsValid());
+    const tooMany = Seeds(0);
+    tooMany.Push(1); tooMany.Push(2); tooMany.Push(3); tooMany.Push(4);
+    Assert(!UgcCore.PlanDependencyImpact(graph, tooMany).IsValid());
+    AssertEq(graph.ActivationIndex(0), 0);
+    AssertEq(graph.ActivationIndex(3), 3);
+}
+
+@Test
+fn UnsealedRejectedCycleAndInvalidGraphNeverYieldPlan() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(2, 2);
+    Assert(graph.AddNode(Node("a", 1)));
+    Assert(graph.AddNode(Node("b", 1)));
+    Assert(!UgcCore.PlanDependencyImpact(graph, Seeds(0)).IsValid());
+    Assert(graph.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.AddDependency(1, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.Seal(0));
+    Assert(!UgcCore.PlanDependencyImpact(graph, Seeds(0)).IsValid());
+
+    const invalid = UgcCore.CreateResolvedDependencyGraphBuilder(0, 0);
+    Assert(!UgcCore.PlanDependencyImpact(invalid, Seeds(0)).IsValid());
+}
+
+@Test
+fn ImpactPlanBindsExactGraphNotScopeOrAuthority() {
+    const first = UgcCore.CreateResolvedDependencyGraphBuilder(2, 1);
+    Assert(first.AddNode(Node("a", 1)));
+    Assert(first.AddNode(Node("b", 1)));
+    Assert(first.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(first.Seal(0));
+
+    const second = UgcCore.CreateResolvedDependencyGraphBuilder(2, 1);
+    Assert(second.AddNode(Node("a", 1)));
+    Assert(second.AddNode(Node("b", 2)));
+    Assert(second.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.SelectedOptional));
+    Assert(second.Seal(0));
+
+    const a = UgcCore.PlanDependencyImpact(first, Seeds(1));
+    const b = UgcCore.PlanDependencyImpact(second, Seeds(1));
+    Assert(a.IsValid()); Assert(b.IsValid());
+    AssertEq(a.Count(), 2); AssertEq(b.Count(), 2);
+    AssertEq(a.ActivationIndex(0), 1); AssertEq(a.ActivationIndex(1), 0);
+    AssertEq(b.ActivationIndex(0), 1); AssertEq(b.ActivationIndex(1), 0);
+    AssertEq(a.GraphSha256(), first.GraphSha256());
+    AssertEq(b.GraphSha256(), second.GraphSha256());
+    Assert(a.GraphSha256() != b.GraphSha256());
+}

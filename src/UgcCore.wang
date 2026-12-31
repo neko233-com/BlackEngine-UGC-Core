@@ -635,3 +635,122 @@ pub fn CreateResolvedDependencyGraphBuilder(maximumNodes: int32, maximumEdges: i
         Dependencies: dependencies, Activation: activation
     };
 }
+
+// Immutable result of a structural impact query on an exact sealed graph.
+// Not an instruction to load, unload, delete, download, or authorize content.
+pub class UgcDependencyImpact {
+    private Valid: bool;
+    private SourceGraphDigest: string;
+    private OrderedNodes: List<int32>;
+
+    pub fn IsValid() -> bool { return self.Valid; }
+    pub fn GraphSha256() -> string {
+        if (!self.Valid) { return ""; }
+        return self.SourceGraphDigest;
+    }
+
+    pub fn Count() -> int32 {
+        if (!self.Valid) { return 0; }
+        return self.OrderedNodes.Len();
+    }
+
+    pub fn ActivationIndex(position: int32) -> int32 {
+        if (!self.Valid || position < 0 || position >= self.OrderedNodes.Len()) { return -1; }
+        return self.OrderedNodes.Get(position);
+    }
+
+    pub fn DeactivationIndex(position: int32) -> int32 {
+        if (!self.Valid || position < 0 || position >= self.OrderedNodes.Len()) { return -1; }
+        return self.OrderedNodes.Get(self.OrderedNodes.Len() - 1 - position);
+    }
+}
+
+fn InvalidDependencyImpact() -> UgcDependencyImpact {
+    const empty: List<int32> = List.New();
+    return new UgcDependencyImpact { Valid: false, SourceGraphDigest: "", OrderedNodes: empty };
+}
+
+// Caller owns a sealed resolved graph and a strictly ascending distinct set
+// of its canonical changed node indices. The caller retains its node-to-asset
+// mapping and serializes access. No input list or payload is retained.
+pub fn PlanDependencyImpact(graph: UgcResolvedDependencyGraphBuilder, changedNodes: List<int32>) -> UgcDependencyImpact {
+    const graphDigest = graph.GraphSha256();
+    if (graphDigest == "") { return InvalidDependencyImpact(); }
+    const nodes = graph.NodeCount();
+    const changedCount = changedNodes.Len();
+    if (nodes < 1 || nodes > DependencyGraphMaximumNodes() || changedCount > nodes) {
+        return InvalidDependencyImpact();
+    }
+    // Reject malformed, duplicate, reordered and out-of-graph seeds before
+    // allocating graph-sized scratch or traversing retained edges.
+    var previous: int32 = -1;
+    var index: int32 = 0;
+    while (index < changedCount) {
+        const node = changedNodes.Get(index);
+        if (node < 0 || node >= nodes || node <= previous) { return InvalidDependencyImpact(); }
+        previous = node;
+        index = index + 1;
+    }
+    if (changedCount == 0) {
+        const empty: List<int32> = List.New();
+        return new UgcDependencyImpact { Valid: true, SourceGraphDigest: graphDigest, OrderedNodes: empty };
+    }
+
+    const edges = graph.EdgeCount();
+    if (edges < 0 || edges > DependencyGraphMaximumEdges()) { return InvalidDependencyImpact(); }
+    const reverseHead: List<int32> = List.New();
+    const reverseNext: List<int32> = List.New();
+    const marked: List<int32> = List.New();
+    index = 0;
+    while (index < nodes) {
+        reverseHead.Push(-1);
+        marked.Push(0);
+        index = index + 1;
+    }
+    index = 0;
+    while (index < edges) {
+        const dependency = graph.Dependencies.Get(index);
+        reverseNext.Push(reverseHead.Get(dependency));
+        reverseHead.Set(dependency, index);
+        index = index + 1;
+    }
+
+    // Iterative reverse reachability: seed itself and every transitively
+    // dependent selected consumer are impacted. No recursion or Map iteration.
+    const queue: List<int32> = List.New();
+    index = 0;
+    while (index < changedCount) {
+        const node = changedNodes.Get(index);
+        marked.Set(node, 1);
+        queue.Push(node);
+        index = index + 1;
+    }
+    index = 0;
+    while (index < queue.Len()) {
+        const node = queue.Get(index);
+        var edge = reverseHead.Get(node);
+        while (edge >= 0) {
+            const dependent = graph.Dependents.Get(edge);
+            if (marked.Get(dependent) == 0) {
+                marked.Set(dependent, 1);
+                queue.Push(dependent);
+            }
+            edge = reverseNext.Get(edge);
+        }
+        index = index + 1;
+    }
+
+    // Filter the exact graph's existing deterministic dependency-first order,
+    // rather than exposing the queue's traversal order. Reverse it for
+    // deactivation order. Result list is independently owned and private.
+    const ordered: List<int32> = List.New();
+    index = 0;
+    while (index < nodes) {
+        const node = graph.ActivationIndex(index);
+        if (node < 0 || node >= nodes) { return InvalidDependencyImpact(); }
+        if (marked.Get(node) == 1) { ordered.Push(node); }
+        index = index + 1;
+    }
+    if (ordered.Len() != queue.Len()) { return InvalidDependencyImpact(); }
+    return new UgcDependencyImpact { Valid: true, SourceGraphDigest: graphDigest, OrderedNodes: ordered };
+}

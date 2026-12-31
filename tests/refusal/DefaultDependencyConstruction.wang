@@ -1,0 +1,6 @@
+import "../../src/UgcCore.wang" as UgcCore;
+
+fn main() {
+    const graph = new UgcCore.UgcResolvedDependencyGraphBuilder {};
+    if (graph.Seal(0) || graph.GraphSha256() != "") { Panic("Uninitialized dependency graph admitted"); }
+}

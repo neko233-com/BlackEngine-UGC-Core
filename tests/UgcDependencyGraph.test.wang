@@ -1,0 +1,159 @@
+import "../src/UgcCore.wang" as UgcCore;
+
+const DigestA: string = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const DigestB: string = "0000000000000000000000000000000000000000000000000000000000000000";
+const DigestC: string = "cb8379ac2098aa165029e3938a51da0bcecfc008fd6795f401178647f96c5b34";
+
+fn Node(provider: string, packageId: string, revision: int64, digest: string) -> UgcCore.UgcPublicationReference {
+    return new UgcCore.UgcPublicationReference {
+        ProviderNamespace: provider, RemotePackageId: packageId, Revision: revision, ContentSha256: digest
+    };
+}
+
+fn ThreeNodes(graph: UgcCore.UgcResolvedDependencyGraphBuilder) {
+    Assert(graph.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(graph.AddNode(Node("provider-a", "package-b", 2, DigestB)));
+    Assert(graph.AddNode(Node("provider-b", "package-a", 7, DigestC)));
+}
+
+@Test
+fn ResolvedGraphGoldenAndDependencyFirstActivation() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(3, 3);
+    Assert(graph.IsInitialized());
+    ThreeNodes(graph);
+    Assert(graph.AddDependency(1, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.AddDependency(2, 0, UgcCore.UgcResolvedDependencyKind.SelectedOptional));
+    Assert(graph.AddDependency(2, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    AssertEq(graph.GraphSha256(), "");
+    AssertEq(graph.ActivationIndex(0), -1);
+    Assert(graph.Seal(2));
+    AssertEq(graph.GraphSha256(), "3be04ebdaed7c717221b0be82134a16345170885e0aac7eec5702090308ce7a8");
+    AssertEq(graph.NodeCount(), 3);
+    AssertEq(graph.EdgeCount(), 3);
+    AssertEq(graph.ActivationIndex(0), 0);
+    AssertEq(graph.ActivationIndex(1), 1);
+    AssertEq(graph.ActivationIndex(2), 2);
+    AssertEq(graph.ActivationIndex(-1), -1);
+    AssertEq(graph.ActivationIndex(3), -1);
+    Assert(!graph.Seal(2));
+    Assert(!graph.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.AddNode(Node("provider-z", "package-z", 1, DigestA)));
+}
+
+@Test
+fn ScopedNodeConflictsAndTinyQuotasRefuseBeforeMutation() {
+    AssertEq(UgcCore.DependencyGraphMaximumNodes(), 65536);
+    AssertEq(UgcCore.DependencyGraphMaximumEdges(), 262144);
+    const invalid = UgcCore.CreateResolvedDependencyGraphBuilder(65537, 1);
+    Assert(!invalid.IsInitialized());
+    Assert(!invalid.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(!invalid.Seal(0));
+    const invalidEdges = UgcCore.CreateResolvedDependencyGraphBuilder(1, 262145);
+    Assert(!invalidEdges.IsInitialized());
+
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(2, 1);
+    Assert(graph.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(!graph.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(!graph.AddNode(Node("provider-a", "package-a", 2, DigestB)));
+    Assert(!graph.AddNode(Node("provider-a", "0", 1, DigestA)));
+    Assert(!graph.AddNode(Node("provider-a", "package-b", 0, DigestA)));
+    Assert(graph.AddNode(Node("provider-a", "package-b", 2, DigestB)));
+    Assert(!graph.AddNode(Node("provider-b", "package-a", 7, DigestC)));
+    AssertEq(graph.NodeCount(), 2);
+
+    Assert(!graph.AddDependency(0, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.AddDependency(0, 2, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.AddDependency(-1, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Unknown));
+    AssertEq(graph.EdgeCount(), 0);
+    Assert(graph.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.AddDependency(1, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    AssertEq(graph.EdgeCount(), 1);
+    Assert(graph.Seal(0));
+    AssertEq(graph.ActivationIndex(0), 1);
+    AssertEq(graph.ActivationIndex(1), 0);
+}
+
+@Test
+fn CycleCannotPublishDigestOrPartialOrder() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(2, 2);
+    Assert(graph.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(graph.AddNode(Node("provider-a", "package-b", 2, DigestB)));
+    Assert(graph.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.AddDependency(1, 0, UgcCore.UgcResolvedDependencyKind.SelectedOptional));
+    Assert(!graph.Seal(0));
+    AssertEq(graph.NodeCount(), 2);
+    AssertEq(graph.EdgeCount(), 2);
+    AssertEq(graph.GraphSha256(), "");
+    AssertEq(graph.ActivationIndex(0), -1);
+    Assert(!graph.Seal(1));
+}
+
+@Test
+fn RootClosureRejectsUnrelatedNodesAndCanComplete() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(3, 2);
+    ThreeNodes(graph);
+    Assert(!graph.Seal(-1));
+    Assert(!graph.Seal(3));
+    Assert(!graph.Seal(0));
+    AssertEq(graph.GraphSha256(), "");
+    Assert(graph.AddDependency(1, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.Seal(1));
+    Assert(graph.AddDependency(2, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.Seal(2));
+    AssertEq(graph.ActivationIndex(0), 0);
+    AssertEq(graph.ActivationIndex(1), 1);
+    AssertEq(graph.ActivationIndex(2), 2);
+}
+
+@Test
+fn DuplicateEdgesAndCallerCapsDoNotAlterIdentity() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(3, 3);
+    ThreeNodes(graph);
+    Assert(graph.AddDependency(2, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.AddNode(Node("provider-z", "package-a", 1, DigestA)));
+    Assert(!graph.AddDependency(1, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(!graph.AddDependency(2, 0, UgcCore.UgcResolvedDependencyKind.SelectedOptional));
+    Assert(graph.AddDependency(2, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(graph.Seal(2));
+
+    const straight = UgcCore.CreateResolvedDependencyGraphBuilder(10, 10);
+    ThreeNodes(straight);
+    Assert(straight.AddDependency(2, 0, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(straight.AddDependency(2, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(straight.Seal(2));
+    AssertEq(graph.GraphSha256(), straight.GraphSha256());
+    AssertEq(graph.ActivationIndex(0), straight.ActivationIndex(0));
+    AssertEq(graph.ActivationIndex(1), straight.ActivationIndex(1));
+    AssertEq(graph.ActivationIndex(2), straight.ActivationIndex(2));
+}
+
+@Test
+fn SelectedOptionalAndExactRevisionBindIndependentGraph() {
+    const required = UgcCore.CreateResolvedDependencyGraphBuilder(2, 1);
+    Assert(required.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(required.AddNode(Node("provider-a", "package-b", 2, DigestB)));
+    Assert(required.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(required.Seal(0));
+
+    const selected = UgcCore.CreateResolvedDependencyGraphBuilder(2, 1);
+    Assert(selected.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(selected.AddNode(Node("provider-a", "package-b", 2, DigestB)));
+    Assert(selected.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.SelectedOptional));
+    Assert(selected.Seal(0));
+    Assert(required.GraphSha256() != selected.GraphSha256());
+
+    const revised = UgcCore.CreateResolvedDependencyGraphBuilder(2, 1);
+    Assert(revised.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(revised.AddNode(Node("provider-a", "package-b", 3, DigestB)));
+    Assert(revised.AddDependency(0, 1, UgcCore.UgcResolvedDependencyKind.Required));
+    Assert(revised.Seal(0));
+    Assert(required.GraphSha256() != revised.GraphSha256());
+
+    const omitted = UgcCore.CreateResolvedDependencyGraphBuilder(1, 0);
+    Assert(omitted.AddNode(Node("provider-a", "package-a", 1, DigestA)));
+    Assert(omitted.Seal(0));
+    AssertEq(omitted.ActivationIndex(0), 0);
+    AssertEq(omitted.ActivationIndex(1), -1);
+    Assert(omitted.GraphSha256() != selected.GraphSha256());
+}

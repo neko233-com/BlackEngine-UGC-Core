@@ -1,0 +1,6 @@
+import "../../src/UgcCore.wang" as UgcCore;
+
+fn main() {
+    const graph = UgcCore.CreateResolvedDependencyGraphBuilder(1, 0);
+    graph.Sealed = true;
+}

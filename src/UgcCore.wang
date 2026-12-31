@@ -415,3 +415,223 @@ pub fn ModerationMatchesCatalog(reference: UgcModerationReference, catalog: UgcC
     const digest = CatalogReferenceSha256(catalog);
     return digest != "" && reference.CatalogSha256 == digest;
 }
+
+// Resolved UGC content dependency closure. This is not the Wang package
+// resolver: callers choose exact authenticated publication revisions first.
+pub enum UgcResolvedDependencyKind {
+    Unknown = 0,
+    Required = 1,
+    SelectedOptional = 2
+}
+
+pub fn DependencyGraphMaximumNodes() -> int32 { return 65536; }
+pub fn DependencyGraphMaximumEdges() -> int32 { return 262144; }
+
+fn DependencyKindCode(kind: UgcResolvedDependencyKind) -> string {
+    if (kind == UgcResolvedDependencyKind.Required) { return "required"; }
+    if (kind == UgcResolvedDependencyKind.SelectedOptional) { return "selected-optional"; }
+    return "";
+}
+
+fn StrictlyLaterAsciiKey(previous: string, next: string) -> bool {
+    const left = previous.AsBytes();
+    const right = next.AsBytes();
+    var index: int32 = 0;
+    while (index < left.Len() && index < right.Len()) {
+        const a = left[index] as int32;
+        const b = right[index] as int32;
+        if (a != b) { return a < b; }
+        index = index + 1;
+    }
+    return left.Len() < right.Len();
+}
+
+fn DependencyStepDigest(previous: string, record: string) -> string {
+    return Crypto.Sha256("be.ugc.dependency-step/1\n" + previous + "\n" + record);
+}
+
+// Node scope is provider + package, one exact revision/content selection per
+// scope. Nodes are added in ASCII tuple order; then indexed edges in
+// (dependent, dependency) order. Lists retain only graph indices, not assets.
+pub class UgcResolvedDependencyGraphBuilder {
+    private Initialized: bool;
+    private MutationActive: bool;
+    private Sealed: bool;
+    private MaximumNodes: int32;
+    private MaximumEdges: int32;
+    private Nodes: int32;
+    private LastNodeKey: string;
+    private CurrentDigest: string;
+    private Dependents: List<int32>;
+    private Dependencies: List<int32>;
+    private Activation: List<int32>;
+
+    pub fn IsInitialized() -> bool { return self.Initialized && !self.MutationActive; }
+    pub fn NodeCount() -> int32 {
+        if (!self.IsInitialized()) { return 0; }
+        return self.Nodes;
+    }
+    pub fn EdgeCount() -> int32 {
+        if (!self.IsInitialized()) { return 0; }
+        return self.Dependents.Len();
+    }
+
+    pub fn AddNode(reference: UgcPublicationReference) -> bool {
+        if (!self.IsInitialized() || self.Sealed || self.Dependents.Len() != 0 ||
+            self.Nodes >= self.MaximumNodes || !IsValidPublicationReference(reference)) { return false; }
+        // Opaque IDs cannot include LF; separator ranks before allowed bytes,
+        // so this is unambiguous provider-then-package binary tuple order.
+        const key = reference.ProviderNamespace + "\n" + reference.RemotePackageId;
+        if (self.Nodes > 0 && !StrictlyLaterAsciiKey(self.LastNodeKey, key)) { return false; }
+        const nextDigest = DependencyStepDigest(self.CurrentDigest, "N\t" + reference.ProviderNamespace +
+            "\t" + reference.RemotePackageId + "\t" + ToString(reference.Revision) +
+            "\t" + reference.ContentSha256);
+        self.MutationActive = true;
+        self.CurrentDigest = nextDigest;
+        self.LastNodeKey = key;
+        self.Nodes = self.Nodes + 1;
+        self.MutationActive = false;
+        return true;
+    }
+
+    // A dependent -> dependency edge. SelectedOptional means explicitly
+    // included in this resolved closure, not a request to fetch anything.
+    pub fn AddDependency(dependent: int32, dependency: int32, kind: UgcResolvedDependencyKind) -> bool {
+        if (!self.IsInitialized() || self.Sealed || self.Dependents.Len() >= self.MaximumEdges ||
+            dependent < 0 || dependent >= self.Nodes || dependency < 0 || dependency >= self.Nodes ||
+            dependent == dependency) { return false; }
+        const code = DependencyKindCode(kind);
+        if (code == "") { return false; }
+        const count = self.Dependents.Len();
+        if (count > 0) {
+            const previousDependent = self.Dependents.Get(count - 1);
+            const previousDependency = self.Dependencies.Get(count - 1);
+            if (dependent < previousDependent ||
+                (dependent == previousDependent && dependency <= previousDependency)) { return false; }
+        }
+        const nextDigest = DependencyStepDigest(self.CurrentDigest,
+            "E\t" + ToString(dependent) + "\t" + ToString(dependency) + "\t" + code);
+        // If an allocation panic interrupts these two appends, do not allow
+        // a caught panic to reuse a partially mutated graph owner.
+        self.MutationActive = true;
+        self.Dependents.Push(dependent);
+        self.Dependencies.Push(dependency);
+        self.CurrentDigest = nextDigest;
+        self.MutationActive = false;
+        return true;
+    }
+
+    // Validate exact root reachability and acyclicity, producing a deterministic
+    // dependency-first activation order in O(V+E) bounded integer scratch.
+    // False adds no final digest and does not publish partial order.
+    pub fn Seal(rootIndex: int32) -> bool {
+        if (!self.IsInitialized() || self.Sealed || rootIndex < 0 || rootIndex >= self.Nodes) { return false; }
+        const forwardHead: List<int32> = List.New();
+        const reverseHead: List<int32> = List.New();
+        const forwardNext: List<int32> = List.New();
+        const reverseNext: List<int32> = List.New();
+        const indegree: List<int32> = List.New();
+        const visited: List<int32> = List.New();
+        var index: int32 = 0;
+        while (index < self.Nodes) {
+            forwardHead.Push(-1); reverseHead.Push(-1); indegree.Push(0); visited.Push(0);
+            index = index + 1;
+        }
+        index = 0;
+        while (index < self.Dependents.Len()) {
+            const dependent = self.Dependents.Get(index);
+            const dependency = self.Dependencies.Get(index);
+            forwardNext.Push(forwardHead.Get(dependent));
+            forwardHead.Set(dependent, index);
+            reverseNext.Push(reverseHead.Get(dependency));
+            reverseHead.Set(dependency, index);
+            indegree.Set(dependent, indegree.Get(dependent) + 1);
+            index = index + 1;
+        }
+
+        // Reject unrelated rows: a resolved closure is exactly the root and
+        // its transitive selected dependencies, not an arbitrary catalog.
+        const reachable: List<int32> = List.New();
+        reachable.Push(rootIndex);
+        visited.Set(rootIndex, 1);
+        index = 0;
+        while (index < reachable.Len()) {
+            const node = reachable.Get(index);
+            var edge = forwardHead.Get(node);
+            while (edge >= 0) {
+                const dependency = self.Dependencies.Get(edge);
+                if (visited.Get(dependency) == 0) {
+                    visited.Set(dependency, 1);
+                    reachable.Push(dependency);
+                }
+                edge = forwardNext.Get(edge);
+            }
+            index = index + 1;
+        }
+        if (reachable.Len() != self.Nodes) { return false; }
+
+        const ready: List<int32> = List.New();
+        index = 0;
+        while (index < self.Nodes) {
+            if (indegree.Get(index) == 0) { ready.Push(index); }
+            index = index + 1;
+        }
+        index = 0;
+        while (index < ready.Len()) {
+            const node = ready.Get(index);
+            var edge = reverseHead.Get(node);
+            while (edge >= 0) {
+                const dependent = self.Dependents.Get(edge);
+                const count = indegree.Get(dependent) - 1;
+                indegree.Set(dependent, count);
+                if (count == 0) { ready.Push(dependent); }
+                edge = reverseNext.Get(edge);
+            }
+            index = index + 1;
+        }
+        if (ready.Len() != self.Nodes) { return false; }
+
+        const nextDigest = DependencyStepDigest(self.CurrentDigest,
+            "Z\t" + ToString(rootIndex) + "\t" + ToString(self.Nodes) + "\t" +
+            ToString(self.Dependents.Len()));
+        self.MutationActive = true;
+        self.CurrentDigest = nextDigest;
+        self.Activation = ready;
+        self.Sealed = true;
+        self.MutationActive = false;
+        return true;
+    }
+
+    pub fn GraphSha256() -> string {
+        if (!self.IsInitialized() || !self.Sealed) { return ""; }
+        return self.CurrentDigest;
+    }
+
+    // Position in deterministic activation plan -> canonical node index.
+    // -1 before successful seal or outside bounds. Caller maps its own nodes.
+    pub fn ActivationIndex(position: int32) -> int32 {
+        if (!self.IsInitialized() || !self.Sealed || position < 0 || position >= self.Activation.Len()) { return -1; }
+        return self.Activation.Get(position);
+    }
+}
+
+pub fn CreateResolvedDependencyGraphBuilder(maximumNodes: int32, maximumEdges: int32) -> UgcResolvedDependencyGraphBuilder {
+    const valid = maximumNodes > 0 && maximumNodes <= DependencyGraphMaximumNodes() &&
+        maximumEdges >= 0 && maximumEdges <= DependencyGraphMaximumEdges();
+    const dependents: List<int32> = List.New();
+    const dependencies: List<int32> = List.New();
+    const activation: List<int32> = List.New();
+    var nodeLimit: int32 = 0;
+    var edgeLimit: int32 = 0;
+    var digest = "";
+    if (valid) {
+        nodeLimit = maximumNodes;
+        edgeLimit = maximumEdges;
+        digest = Crypto.Sha256("be.ugc.dependency-graph/1\n");
+    }
+    return new UgcResolvedDependencyGraphBuilder {
+        Initialized: valid, MutationActive: false, Sealed: false, MaximumNodes: nodeLimit, MaximumEdges: edgeLimit,
+        Nodes: 0, LastNodeKey: "", CurrentDigest: digest, Dependents: dependents,
+        Dependencies: dependencies, Activation: activation
+    };
+}

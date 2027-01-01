@@ -1,0 +1,748 @@
+name: BlackEngine UGC Core exact local installed wire consumer witness
+on:
+  workflow_dispatch:
+    inputs:
+      base: {description: Exact reviewed workflow main commit, required: true, type: string}
+      base_tree: {description: Exact reviewed workflow main tree, required: true, type: string}
+      workflow_sha256: {description: Exact reviewed workflow SHA256, required: true, type: string}
+permissions:
+  contents: read
+concurrency:
+  group: blackengine-ugc-core-installed
+  cancel-in-progress: false
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CWANG: '0'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+      BASE: ${{ inputs.base }}
+      BASE_TREE: ${{ inputs.base_tree }}
+      EXPECTED_WORKFLOW: ${{ inputs.workflow_sha256 }}
+    steps:
+      - name: Admit exact public workflow main and reviewed parent source
+        id: authority
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = neko233-com/BlackEngine-UGC-Core
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$BASE"
+          test "$GITHUB_WORKFLOW_SHA" = "$BASE"
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          test -f /usr/bin/python3.12 && test ! -L /usr/bin/python3.12
+          /usr/bin/python3.12 -I -B - "$GITHUB_EVENT_PATH" <<'PY'
+          import json,sys,pathlib
+          p=pathlib.Path(sys.argv[1])
+          assert p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=1048576
+          r=json.loads(p.read_bytes())["repository"]
+          assert r["id"]==1519574053 and r["full_name"]=="neko233-com/BlackEngine-UGC-Core" and r["private"] is False and r["default_branch"]=="main"
+          PY
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$BASE_TREE" =~ ^[0-9a-f]{40}$ && "$EXPECTED_WORKFLOW" =~ ^[0-9a-f]{64}$ ]]
+          remote=https://github.com/neko233-com/BlackEngine-UGC-Core.git
+          test "$(git ls-remote --heads "$remote" refs/heads/main)" = "$(printf '%s\trefs/heads/main' "$BASE")"
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          test -n "$RUNNER_TEMP"
+          root="$RUNNER_TEMP/blackengine-ugc-core-installed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test ! -e "$root" && test ! -L "$root"
+          mkdir -m 700 -- "$root"
+          printf 'WITNESS_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 2097152
+      - name: Checkout exact reviewed workflow main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.base }}
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Freeze exact workflow-only change and reviewed source tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BASE_TREE"
+          test "$(git rev-list --parents -n1 HEAD)" = "$BASE 1ea25b9f9f128a4fbe9d090bdc42ed6c32806754"
+          test "$(git rev-parse '1ea25b9f9f128a4fbe9d090bdc42ed6c32806754^{tree}')" = 9ffa50066d5d2d67a475e59ec1ce24db592e4c7a
+          test -z "$(git status --porcelain)"
+          workflow=.github/workflows/installed-consumer-witness.yml
+          test "$(git diff --no-renames --name-status 1ea25b9f9f128a4fbe9d090bdc42ed6c32806754 HEAD)" = "$(printf 'A\t%s' "$workflow")"
+          test "$(sha256sum "$workflow" | cut -d' ' -f1)" = "$EXPECTED_WORKFLOW"
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.agents/skills/blackengine-ugc-core/SKILL.md")" = a3faa4068d44bc94efb2ea573ef8bd096b6f9a7a
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.agents/skills/blackengine-ugc-core/SKILL.md")" = 4435
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.agents/skills/blackengine-ugc-core/SKILL.md" | sha256sum | cut -d' ' -f1)" = 115d87438941ddf7a2420af12304f56941e92a2dd46c57d75e5c748d823fac6b
+          test "$(git rev-parse "HEAD:.agents/skills/blackengine-ugc-core/SKILL.md")" = a3faa4068d44bc94efb2ea573ef8bd096b6f9a7a
+          test "$(wc -c < '.agents/skills/blackengine-ugc-core/SKILL.md' | tr -d '[:space:]')" = 4435
+          test "$(sha256sum '.agents/skills/blackengine-ugc-core/SKILL.md' | cut -d' ' -f1)" = 115d87438941ddf7a2420af12304f56941e92a2dd46c57d75e5c748d823fac6b
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.gitattributes")" = d70625ee85bf524756e79d1ee04830aaefd9df06
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.gitattributes")" = 51
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.gitattributes" | sha256sum | cut -d' ' -f1)" = 3c0bc5c582d63d098aee5b17bd8c7af5aa532d7c00c755e4109ffd68cacb127c
+          test "$(git rev-parse "HEAD:.gitattributes")" = d70625ee85bf524756e79d1ee04830aaefd9df06
+          test "$(wc -c < '.gitattributes' | tr -d '[:space:]')" = 51
+          test "$(sha256sum '.gitattributes' | cut -d' ' -f1)" = 3c0bc5c582d63d098aee5b17bd8c7af5aa532d7c00c755e4109ffd68cacb127c
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.github/PULL_REQUEST_TEMPLATE.md")" = 6c657fd33ef325717d0755cf9020a96d0ceacb92
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.github/PULL_REQUEST_TEMPLATE.md")" = 424
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.github/PULL_REQUEST_TEMPLATE.md" | sha256sum | cut -d' ' -f1)" = 193e4203a0fc1a072c2cfbc0d4c98dadb7b482b063d83a0e3482596f471a7e93
+          test "$(git rev-parse "HEAD:.github/PULL_REQUEST_TEMPLATE.md")" = 6c657fd33ef325717d0755cf9020a96d0ceacb92
+          test "$(wc -c < '.github/PULL_REQUEST_TEMPLATE.md' | tr -d '[:space:]')" = 424
+          test "$(sha256sum '.github/PULL_REQUEST_TEMPLATE.md' | cut -d' ' -f1)" = 193e4203a0fc1a072c2cfbc0d4c98dadb7b482b063d83a0e3482596f471a7e93
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.gitignore")" = a1ddb3ed5211f2ae8ad337846fe067c9676878e7
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.gitignore")" = 26
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:.gitignore" | sha256sum | cut -d' ' -f1)" = 7b3520dabd827323f226c0330e020d715a89dd2c61b70e157425a369bb6133f3
+          test "$(git rev-parse "HEAD:.gitignore")" = a1ddb3ed5211f2ae8ad337846fe067c9676878e7
+          test "$(wc -c < '.gitignore' | tr -d '[:space:]')" = 26
+          test "$(sha256sum '.gitignore' | cut -d' ' -f1)" = 7b3520dabd827323f226c0330e020d715a89dd2c61b70e157425a369bb6133f3
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:AGENTS.md")" = 50a9aad9063de6d56c5be32afeb9b1e6bdf3df3a
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:AGENTS.md")" = 5690
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:AGENTS.md" | sha256sum | cut -d' ' -f1)" = bfacaf4401a45c54fbc55ebdd9424b580e85dc56a7ac68ccd01b6cc41ae362db
+          test "$(git rev-parse "HEAD:AGENTS.md")" = 50a9aad9063de6d56c5be32afeb9b1e6bdf3df3a
+          test "$(wc -c < 'AGENTS.md' | tr -d '[:space:]')" = 5690
+          test "$(sha256sum 'AGENTS.md' | cut -d' ' -f1)" = bfacaf4401a45c54fbc55ebdd9424b580e85dc56a7ac68ccd01b6cc41ae362db
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:LICENSE")" = c48c8fd54fdf20d1a7fc203ea587300e6e0301f1
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:LICENSE")" = 1068
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:LICENSE" | sha256sum | cut -d' ' -f1)" = 87beca26fe32aab3f58a3bac3aa1c8e44bc2c04d216f7632039297a5a8f6a67c
+          test "$(git rev-parse "HEAD:LICENSE")" = c48c8fd54fdf20d1a7fc203ea587300e6e0301f1
+          test "$(wc -c < 'LICENSE' | tr -d '[:space:]')" = 1068
+          test "$(sha256sum 'LICENSE' | cut -d' ' -f1)" = 87beca26fe32aab3f58a3bac3aa1c8e44bc2c04d216f7632039297a5a8f6a67c
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:PLAN.md")" = 2ca99ceeed9379616328ede3632416088a0b5622
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:PLAN.md")" = 7588
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:PLAN.md" | sha256sum | cut -d' ' -f1)" = 79dd41154a2b5f83919bcd052a3fc30b37b6d676235c0374de0d513e94936c11
+          test "$(git rev-parse "HEAD:PLAN.md")" = 2ca99ceeed9379616328ede3632416088a0b5622
+          test "$(wc -c < 'PLAN.md' | tr -d '[:space:]')" = 7588
+          test "$(sha256sum 'PLAN.md' | cut -d' ' -f1)" = 79dd41154a2b5f83919bcd052a3fc30b37b6d676235c0374de0d513e94936c11
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:README.md")" = fd3749910262a0424609206636e2208a46adb017
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:README.md")" = 34662
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:README.md" | sha256sum | cut -d' ' -f1)" = baad81b48f3c2d27014fd4707d060e114c98f6f0a834a6d51973bfe42804e79a
+          test "$(git rev-parse "HEAD:README.md")" = fd3749910262a0424609206636e2208a46adb017
+          test "$(wc -c < 'README.md' | tr -d '[:space:]')" = 34662
+          test "$(sha256sum 'README.md' | cut -d' ' -f1)" = baad81b48f3c2d27014fd4707d060e114c98f6f0a834a6d51973bfe42804e79a
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:blackengine-module.toml")" = dba11f7fdd70a766f75439849e75aceebdf1c190
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:blackengine-module.toml")" = 67
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:blackengine-module.toml" | sha256sum | cut -d' ' -f1)" = ace1da58116284a0a49788b092116836c8875ce73b698b1ba25a6e4b574ed5d2
+          test "$(git rev-parse "HEAD:blackengine-module.toml")" = dba11f7fdd70a766f75439849e75aceebdf1c190
+          test "$(wc -c < 'blackengine-module.toml' | tr -d '[:space:]')" = 67
+          test "$(sha256sum 'blackengine-module.toml' | cut -d' ' -f1)" = ace1da58116284a0a49788b092116836c8875ce73b698b1ba25a6e4b574ed5d2
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:src/UgcCore.wang")" = fec9944210236fdd04dfaf5b747b2a854a7e3eec
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:src/UgcCore.wang")" = 51942
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:src/UgcCore.wang" | sha256sum | cut -d' ' -f1)" = 98b4c7c064df17f8479fbd2cd9d10f5dcc278655276922a09d0c30ffae48900a
+          test "$(git rev-parse "HEAD:src/UgcCore.wang")" = fec9944210236fdd04dfaf5b747b2a854a7e3eec
+          test "$(wc -c < 'src/UgcCore.wang' | tr -d '[:space:]')" = 51942
+          test "$(sha256sum 'src/UgcCore.wang' | cut -d' ' -f1)" = 98b4c7c064df17f8479fbd2cd9d10f5dcc278655276922a09d0c30ffae48900a
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcCatalog.test.wang")" = b122a33f8a8a4013abc37b0c814a13b432346e2e
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcCatalog.test.wang")" = 10917
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcCatalog.test.wang" | sha256sum | cut -d' ' -f1)" = dc9265bada9b9e87dc61988003f8a5561e572c35157705d37c6c4fa255ea5b83
+          test "$(git rev-parse "HEAD:tests/UgcCatalog.test.wang")" = b122a33f8a8a4013abc37b0c814a13b432346e2e
+          test "$(wc -c < 'tests/UgcCatalog.test.wang' | tr -d '[:space:]')" = 10917
+          test "$(sha256sum 'tests/UgcCatalog.test.wang' | cut -d' ' -f1)" = dc9265bada9b9e87dc61988003f8a5561e572c35157705d37c6c4fa255ea5b83
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcCore.test.wang")" = e0d3fe5dd358186081fcab632233377c951b2b10
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcCore.test.wang")" = 6108
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcCore.test.wang" | sha256sum | cut -d' ' -f1)" = c9fdcd0b289c00db82be361fff588b202bee66b043433cedb2ec60765707b38a
+          test "$(git rev-parse "HEAD:tests/UgcCore.test.wang")" = e0d3fe5dd358186081fcab632233377c951b2b10
+          test "$(wc -c < 'tests/UgcCore.test.wang' | tr -d '[:space:]')" = 6108
+          test "$(sha256sum 'tests/UgcCore.test.wang' | cut -d' ' -f1)" = c9fdcd0b289c00db82be361fff588b202bee66b043433cedb2ec60765707b38a
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcDependencyGraph.test.wang")" = bf18aba6a29bbed5df26e6462eb7be283a3b575a
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcDependencyGraph.test.wang")" = 7845
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcDependencyGraph.test.wang" | sha256sum | cut -d' ' -f1)" = edb80f474133de126ea093ca128682b3b4db1b2bba3d6ce7130f2ed0a6ac41f9
+          test "$(git rev-parse "HEAD:tests/UgcDependencyGraph.test.wang")" = bf18aba6a29bbed5df26e6462eb7be283a3b575a
+          test "$(wc -c < 'tests/UgcDependencyGraph.test.wang' | tr -d '[:space:]')" = 7845
+          test "$(sha256sum 'tests/UgcDependencyGraph.test.wang' | cut -d' ' -f1)" = edb80f474133de126ea093ca128682b3b4db1b2bba3d6ce7130f2ed0a6ac41f9
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcDependencyImpact.test.wang")" = b63a9209e3edcf2cd0d6def351551b56dfb20a80
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcDependencyImpact.test.wang")" = 6434
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcDependencyImpact.test.wang" | sha256sum | cut -d' ' -f1)" = 0a1b35a543ad0c163b28d1659dde46b8d1f712764e366451e0330d93dc98ef78
+          test "$(git rev-parse "HEAD:tests/UgcDependencyImpact.test.wang")" = b63a9209e3edcf2cd0d6def351551b56dfb20a80
+          test "$(wc -c < 'tests/UgcDependencyImpact.test.wang' | tr -d '[:space:]')" = 6434
+          test "$(sha256sum 'tests/UgcDependencyImpact.test.wang' | cut -d' ' -f1)" = 0a1b35a543ad0c163b28d1659dde46b8d1f712764e366451e0330d93dc98ef78
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcManifestExchange.test.wang")" = d960cc385e7c305f4aa1309ac8f3a7f77a311378
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcManifestExchange.test.wang")" = 7251
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcManifestExchange.test.wang" | sha256sum | cut -d' ' -f1)" = 051716ea7b59ff7662c501c623529c82f4a18db30528595d55e1cf19a60b0faf
+          test "$(git rev-parse "HEAD:tests/UgcManifestExchange.test.wang")" = d960cc385e7c305f4aa1309ac8f3a7f77a311378
+          test "$(wc -c < 'tests/UgcManifestExchange.test.wang' | tr -d '[:space:]')" = 7251
+          test "$(sha256sum 'tests/UgcManifestExchange.test.wang' | cut -d' ' -f1)" = 051716ea7b59ff7662c501c623529c82f4a18db30528595d55e1cf19a60b0faf
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcManifestPull.test.wang")" = 7c55d467fe81b710e4efb16a33f8d47de0f93d09
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcManifestPull.test.wang")" = 9174
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/UgcManifestPull.test.wang" | sha256sum | cut -d' ' -f1)" = f91be9617d4f1e067698f70bc6e692ab50de34b28d280487d0619730433fd611
+          test "$(git rev-parse "HEAD:tests/UgcManifestPull.test.wang")" = 7c55d467fe81b710e4efb16a33f8d47de0f93d09
+          test "$(wc -c < 'tests/UgcManifestPull.test.wang' | tr -d '[:space:]')" = 9174
+          test "$(sha256sum 'tests/UgcManifestPull.test.wang' | cut -d' ' -f1)" = f91be9617d4f1e067698f70bc6e692ab50de34b28d280487d0619730433fd611
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultConstruction.wang")" = e1cec000b5b450480574ca4301cc27009ddc7d03
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultConstruction.wang")" = 456
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultConstruction.wang" | sha256sum | cut -d' ' -f1)" = 22b1f0a34a619f7601552b920e257556030a93344ca7338c6afc00e09ce33fcf
+          test "$(git rev-parse "HEAD:tests/refusal/DefaultConstruction.wang")" = e1cec000b5b450480574ca4301cc27009ddc7d03
+          test "$(wc -c < 'tests/refusal/DefaultConstruction.wang' | tr -d '[:space:]')" = 456
+          test "$(sha256sum 'tests/refusal/DefaultConstruction.wang' | cut -d' ' -f1)" = 22b1f0a34a619f7601552b920e257556030a93344ca7338c6afc00e09ce33fcf
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultDependencyConstruction.wang")" = 7faf47a635fea82a7051328a3858aeb384df5db1
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultDependencyConstruction.wang")" = 233
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultDependencyConstruction.wang" | sha256sum | cut -d' ' -f1)" = 27162b1e36c75349eca528c5f2efbf568b8473a044c9259567bd9cb3e513a074
+          test "$(git rev-parse "HEAD:tests/refusal/DefaultDependencyConstruction.wang")" = 7faf47a635fea82a7051328a3858aeb384df5db1
+          test "$(wc -c < 'tests/refusal/DefaultDependencyConstruction.wang' | tr -d '[:space:]')" = 233
+          test "$(sha256sum 'tests/refusal/DefaultDependencyConstruction.wang' | cut -d' ' -f1)" = 27162b1e36c75349eca528c5f2efbf568b8473a044c9259567bd9cb3e513a074
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultImpactConstruction.wang")" = c75ee04ec953130064f990cf136995020b79cc0c
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultImpactConstruction.wang")" = 214
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultImpactConstruction.wang" | sha256sum | cut -d' ' -f1)" = f73093502b39cc9e9ecacedaba3ba0c1a89d98e556e11d352b8071abb9e9362a
+          test "$(git rev-parse "HEAD:tests/refusal/DefaultImpactConstruction.wang")" = c75ee04ec953130064f990cf136995020b79cc0c
+          test "$(wc -c < 'tests/refusal/DefaultImpactConstruction.wang' | tr -d '[:space:]')" = 214
+          test "$(sha256sum 'tests/refusal/DefaultImpactConstruction.wang' | cut -d' ' -f1)" = f73093502b39cc9e9ecacedaba3ba0c1a89d98e556e11d352b8071abb9e9362a
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultManifestReaderConstruction.wang")" = cf93becfd99c9884586ea8b7d9626bcb49ab9fa1
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultManifestReaderConstruction.wang")" = 254
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/DefaultManifestReaderConstruction.wang" | sha256sum | cut -d' ' -f1)" = 9ae6a8932df8cb6c68ab869d26762441f43156c7e79117faa9a86dc11cb9086c
+          test "$(git rev-parse "HEAD:tests/refusal/DefaultManifestReaderConstruction.wang")" = cf93becfd99c9884586ea8b7d9626bcb49ab9fa1
+          test "$(wc -c < 'tests/refusal/DefaultManifestReaderConstruction.wang' | tr -d '[:space:]')" = 254
+          test "$(sha256sum 'tests/refusal/DefaultManifestReaderConstruction.wang' | cut -d' ' -f1)" = 9ae6a8932df8cb6c68ab869d26762441f43156c7e79117faa9a86dc11cb9086c
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateConstruction.wang")" = 590b67d3a37d2a7c931ed0c3cd1e4e93b172812e
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateConstruction.wang")" = 335
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateConstruction.wang" | sha256sum | cut -d' ' -f1)" = aef59dae04b504c66af6129dd0f3cc730d5253d83c6c14ff7b1311697a91acf9
+          test "$(git rev-parse "HEAD:tests/refusal/PrivateConstruction.wang")" = 590b67d3a37d2a7c931ed0c3cd1e4e93b172812e
+          test "$(wc -c < 'tests/refusal/PrivateConstruction.wang' | tr -d '[:space:]')" = 335
+          test "$(sha256sum 'tests/refusal/PrivateConstruction.wang' | cut -d' ' -f1)" = aef59dae04b504c66af6129dd0f3cc730d5253d83c6c14ff7b1311697a91acf9
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateDependencyMutation.wang")" = 93c416db04e8a6cd5d34d031c8151aa1db94017b
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateDependencyMutation.wang")" = 154
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateDependencyMutation.wang" | sha256sum | cut -d' ' -f1)" = b1ab8b1ff44e5368ed37935ef51b4a4f06d24be97d8c0161e52c9a5f05786322
+          test "$(git rev-parse "HEAD:tests/refusal/PrivateDependencyMutation.wang")" = 93c416db04e8a6cd5d34d031c8151aa1db94017b
+          test "$(wc -c < 'tests/refusal/PrivateDependencyMutation.wang' | tr -d '[:space:]')" = 154
+          test "$(sha256sum 'tests/refusal/PrivateDependencyMutation.wang' | cut -d' ' -f1)" = b1ab8b1ff44e5368ed37935ef51b4a4f06d24be97d8c0161e52c9a5f05786322
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateImpactMutation.wang")" = b04bc8a658af1cfd2fbddc9bc7fed88a1088fa8e
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateImpactMutation.wang")" = 264
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateImpactMutation.wang" | sha256sum | cut -d' ' -f1)" = 0f98763161a091d7a54767f711aab52f38010f05f7eb4ec0242d7543ab5c0595
+          test "$(git rev-parse "HEAD:tests/refusal/PrivateImpactMutation.wang")" = b04bc8a658af1cfd2fbddc9bc7fed88a1088fa8e
+          test "$(wc -c < 'tests/refusal/PrivateImpactMutation.wang' | tr -d '[:space:]')" = 264
+          test "$(sha256sum 'tests/refusal/PrivateImpactMutation.wang' | cut -d' ' -f1)" = 0f98763161a091d7a54767f711aab52f38010f05f7eb4ec0242d7543ab5c0595
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateManifestPullModeMutation.wang")" = 6c2fd0cc6eeb72f5bbeafad8b6fb99c552774be6
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateManifestPullModeMutation.wang")" = 217
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateManifestPullModeMutation.wang" | sha256sum | cut -d' ' -f1)" = 3fa807fbedc79a3a24010acd257eddfc6cd6a19a1aa2ea74dd154c11a6383ff8
+          test "$(git rev-parse "HEAD:tests/refusal/PrivateManifestPullModeMutation.wang")" = 6c2fd0cc6eeb72f5bbeafad8b6fb99c552774be6
+          test "$(wc -c < 'tests/refusal/PrivateManifestPullModeMutation.wang' | tr -d '[:space:]')" = 217
+          test "$(sha256sum 'tests/refusal/PrivateManifestPullModeMutation.wang' | cut -d' ' -f1)" = 3fa807fbedc79a3a24010acd257eddfc6cd6a19a1aa2ea74dd154c11a6383ff8
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateManifestWriterMutation.wang")" = eb2e0c046b49981529e83664eb4ce5332bccb59a
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateManifestWriterMutation.wang")" = 143
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateManifestWriterMutation.wang" | sha256sum | cut -d' ' -f1)" = b7b435b80aeff5613e7a8d981aacf96ec08a3f8e573f22730b79b0a93350c561
+          test "$(git rev-parse "HEAD:tests/refusal/PrivateManifestWriterMutation.wang")" = eb2e0c046b49981529e83664eb4ce5332bccb59a
+          test "$(wc -c < 'tests/refusal/PrivateManifestWriterMutation.wang' | tr -d '[:space:]')" = 143
+          test "$(sha256sum 'tests/refusal/PrivateManifestWriterMutation.wang' | cut -d' ' -f1)" = b7b435b80aeff5613e7a8d981aacf96ec08a3f8e573f22730b79b0a93350c561
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateMutation.wang")" = 4b5d50333f156bee2c3623b232acf8bd28364d77
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateMutation.wang")" = 146
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:tests/refusal/PrivateMutation.wang" | sha256sum | cut -d' ' -f1)" = 0b7548c43fff1f5d050052d695cff882d23660d3d598370eb4dc2a83a5a98b8e
+          test "$(git rev-parse "HEAD:tests/refusal/PrivateMutation.wang")" = 4b5d50333f156bee2c3623b232acf8bd28364d77
+          test "$(wc -c < 'tests/refusal/PrivateMutation.wang' | tr -d '[:space:]')" = 146
+          test "$(sha256sum 'tests/refusal/PrivateMutation.wang' | cut -d' ' -f1)" = 0b7548c43fff1f5d050052d695cff882d23660d3d598370eb4dc2a83a5a98b8e
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:wang-toolchain.toml")" = 42e60fe1ff8f7412450c3cf25bab730120b02ed0
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:wang-toolchain.toml")" = 69
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:wang-toolchain.toml" | sha256sum | cut -d' ' -f1)" = a50c462ffb9126220dc8268d5d863dddbd9afd9adb2e07b9bb7efe0cc057027e
+          test "$(git rev-parse "HEAD:wang-toolchain.toml")" = 42e60fe1ff8f7412450c3cf25bab730120b02ed0
+          test "$(wc -c < 'wang-toolchain.toml' | tr -d '[:space:]')" = 69
+          test "$(sha256sum 'wang-toolchain.toml' | cut -d' ' -f1)" = a50c462ffb9126220dc8268d5d863dddbd9afd9adb2e07b9bb7efe0cc057027e
+          test "$(git rev-parse "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:wang.toml")" = e1b0cd30b5a5ef2aa5492d867afabaf063a58428
+          test "$(git cat-file -s "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:wang.toml")" = 85
+          test "$(git show "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:wang.toml" | sha256sum | cut -d' ' -f1)" = 8928bca57d38306dc969712b08cb38766d15519d003bb220558611e6aac9648d
+          test "$(git rev-parse "HEAD:wang.toml")" = e1b0cd30b5a5ef2aa5492d867afabaf063a58428
+          test "$(wc -c < 'wang.toml' | tr -d '[:space:]')" = 85
+          test "$(sha256sum 'wang.toml' | cut -d' ' -f1)" = 8928bca57d38306dc969712b08cb38766d15519d003bb220558611e6aac9648d
+          test "$(git ls-tree -r 1ea25b9f9f128a4fbe9d090bdc42ed6c32806754 | wc -l | tr -d '[:space:]')" = 28
+          test "$(git ls-tree -r HEAD | wc -l | tr -d '[:space:]')" = 29
+          if git cat-file -e "1ea25b9f9f128a4fbe9d090bdc42ed6c32806754:$workflow" 2>/dev/null; then exit 1; fi
+          test -z "$(git status --porcelain)"
+          printf '%s\n' 'UGC_CORE_INSTALLED_FREEZE_PASS guards=28 source_tree=exact workflow_only=1'
+      - name: Verify and run only the reviewed stock installed-consumer worker
+        run: |
+          set -euo pipefail
+          test -d "$WITNESS_ROOT" && test ! -L "$WITNESS_ROOT"
+          test ! -e "$WITNESS_ROOT/worker.py" && test ! -L "$WITNESS_ROOT/worker.py"
+          cat > "$WITNESS_ROOT/worker.py" <<'WANG_UGC_CORE_INSTALLED_WORKER'
+          import hashlib,json,os,pathlib,platform,re,selectors,shutil,signal,stat,struct,subprocess,sys,tarfile,time,tomllib,urllib.parse,urllib.request
+          STAGED={
+            ".agents/skills/blackengine-ugc-core/SKILL.md": {
+              "bytes": 4435,
+              "git": "a3faa4068d44bc94efb2ea573ef8bd096b6f9a7a",
+              "sha256": "115d87438941ddf7a2420af12304f56941e92a2dd46c57d75e5c748d823fac6b"
+            },
+            ".gitattributes": {
+              "bytes": 51,
+              "git": "d70625ee85bf524756e79d1ee04830aaefd9df06",
+              "sha256": "3c0bc5c582d63d098aee5b17bd8c7af5aa532d7c00c755e4109ffd68cacb127c"
+            },
+            ".github/PULL_REQUEST_TEMPLATE.md": {
+              "bytes": 424,
+              "git": "6c657fd33ef325717d0755cf9020a96d0ceacb92",
+              "sha256": "193e4203a0fc1a072c2cfbc0d4c98dadb7b482b063d83a0e3482596f471a7e93"
+            },
+            ".gitignore": {
+              "bytes": 26,
+              "git": "a1ddb3ed5211f2ae8ad337846fe067c9676878e7",
+              "sha256": "7b3520dabd827323f226c0330e020d715a89dd2c61b70e157425a369bb6133f3"
+            },
+            "AGENTS.md": {
+              "bytes": 5690,
+              "git": "50a9aad9063de6d56c5be32afeb9b1e6bdf3df3a",
+              "sha256": "bfacaf4401a45c54fbc55ebdd9424b580e85dc56a7ac68ccd01b6cc41ae362db"
+            },
+            "LICENSE": {
+              "bytes": 1068,
+              "git": "c48c8fd54fdf20d1a7fc203ea587300e6e0301f1",
+              "sha256": "87beca26fe32aab3f58a3bac3aa1c8e44bc2c04d216f7632039297a5a8f6a67c"
+            },
+            "PLAN.md": {
+              "bytes": 7588,
+              "git": "2ca99ceeed9379616328ede3632416088a0b5622",
+              "sha256": "79dd41154a2b5f83919bcd052a3fc30b37b6d676235c0374de0d513e94936c11"
+            },
+            "README.md": {
+              "bytes": 34662,
+              "git": "fd3749910262a0424609206636e2208a46adb017",
+              "sha256": "baad81b48f3c2d27014fd4707d060e114c98f6f0a834a6d51973bfe42804e79a"
+            },
+            "blackengine-module.toml": {
+              "bytes": 67,
+              "git": "dba11f7fdd70a766f75439849e75aceebdf1c190",
+              "sha256": "ace1da58116284a0a49788b092116836c8875ce73b698b1ba25a6e4b574ed5d2"
+            },
+            "src/UgcCore.wang": {
+              "bytes": 51942,
+              "git": "fec9944210236fdd04dfaf5b747b2a854a7e3eec",
+              "sha256": "98b4c7c064df17f8479fbd2cd9d10f5dcc278655276922a09d0c30ffae48900a"
+            },
+            "tests/UgcCatalog.test.wang": {
+              "bytes": 10917,
+              "git": "b122a33f8a8a4013abc37b0c814a13b432346e2e",
+              "sha256": "dc9265bada9b9e87dc61988003f8a5561e572c35157705d37c6c4fa255ea5b83"
+            },
+            "tests/UgcCore.test.wang": {
+              "bytes": 6108,
+              "git": "e0d3fe5dd358186081fcab632233377c951b2b10",
+              "sha256": "c9fdcd0b289c00db82be361fff588b202bee66b043433cedb2ec60765707b38a"
+            },
+            "tests/UgcDependencyGraph.test.wang": {
+              "bytes": 7845,
+              "git": "bf18aba6a29bbed5df26e6462eb7be283a3b575a",
+              "sha256": "edb80f474133de126ea093ca128682b3b4db1b2bba3d6ce7130f2ed0a6ac41f9"
+            },
+            "tests/UgcDependencyImpact.test.wang": {
+              "bytes": 6434,
+              "git": "b63a9209e3edcf2cd0d6def351551b56dfb20a80",
+              "sha256": "0a1b35a543ad0c163b28d1659dde46b8d1f712764e366451e0330d93dc98ef78"
+            },
+            "tests/UgcManifestExchange.test.wang": {
+              "bytes": 7251,
+              "git": "d960cc385e7c305f4aa1309ac8f3a7f77a311378",
+              "sha256": "051716ea7b59ff7662c501c623529c82f4a18db30528595d55e1cf19a60b0faf"
+            },
+            "tests/UgcManifestPull.test.wang": {
+              "bytes": 9174,
+              "git": "7c55d467fe81b710e4efb16a33f8d47de0f93d09",
+              "sha256": "f91be9617d4f1e067698f70bc6e692ab50de34b28d280487d0619730433fd611"
+            },
+            "tests/refusal/DefaultConstruction.wang": {
+              "bytes": 456,
+              "git": "e1cec000b5b450480574ca4301cc27009ddc7d03",
+              "sha256": "22b1f0a34a619f7601552b920e257556030a93344ca7338c6afc00e09ce33fcf"
+            },
+            "tests/refusal/DefaultDependencyConstruction.wang": {
+              "bytes": 233,
+              "git": "7faf47a635fea82a7051328a3858aeb384df5db1",
+              "sha256": "27162b1e36c75349eca528c5f2efbf568b8473a044c9259567bd9cb3e513a074"
+            },
+            "tests/refusal/DefaultImpactConstruction.wang": {
+              "bytes": 214,
+              "git": "c75ee04ec953130064f990cf136995020b79cc0c",
+              "sha256": "f73093502b39cc9e9ecacedaba3ba0c1a89d98e556e11d352b8071abb9e9362a"
+            },
+            "tests/refusal/DefaultManifestReaderConstruction.wang": {
+              "bytes": 254,
+              "git": "cf93becfd99c9884586ea8b7d9626bcb49ab9fa1",
+              "sha256": "9ae6a8932df8cb6c68ab869d26762441f43156c7e79117faa9a86dc11cb9086c"
+            },
+            "tests/refusal/PrivateConstruction.wang": {
+              "bytes": 335,
+              "git": "590b67d3a37d2a7c931ed0c3cd1e4e93b172812e",
+              "sha256": "aef59dae04b504c66af6129dd0f3cc730d5253d83c6c14ff7b1311697a91acf9"
+            },
+            "tests/refusal/PrivateDependencyMutation.wang": {
+              "bytes": 154,
+              "git": "93c416db04e8a6cd5d34d031c8151aa1db94017b",
+              "sha256": "b1ab8b1ff44e5368ed37935ef51b4a4f06d24be97d8c0161e52c9a5f05786322"
+            },
+            "tests/refusal/PrivateImpactMutation.wang": {
+              "bytes": 264,
+              "git": "b04bc8a658af1cfd2fbddc9bc7fed88a1088fa8e",
+              "sha256": "0f98763161a091d7a54767f711aab52f38010f05f7eb4ec0242d7543ab5c0595"
+            },
+            "tests/refusal/PrivateManifestPullModeMutation.wang": {
+              "bytes": 217,
+              "git": "6c2fd0cc6eeb72f5bbeafad8b6fb99c552774be6",
+              "sha256": "3fa807fbedc79a3a24010acd257eddfc6cd6a19a1aa2ea74dd154c11a6383ff8"
+            },
+            "tests/refusal/PrivateManifestWriterMutation.wang": {
+              "bytes": 143,
+              "git": "eb2e0c046b49981529e83664eb4ce5332bccb59a",
+              "sha256": "b7b435b80aeff5613e7a8d981aacf96ec08a3f8e573f22730b79b0a93350c561"
+            },
+            "tests/refusal/PrivateMutation.wang": {
+              "bytes": 146,
+              "git": "4b5d50333f156bee2c3623b232acf8bd28364d77",
+              "sha256": "0b7548c43fff1f5d050052d695cff882d23660d3d598370eb4dc2a83a5a98b8e"
+            },
+            "wang-toolchain.toml": {
+              "bytes": 69,
+              "git": "42e60fe1ff8f7412450c3cf25bab730120b02ed0",
+              "sha256": "a50c462ffb9126220dc8268d5d863dddbd9afd9adb2e07b9bb7efe0cc057027e"
+            },
+            "wang.toml": {
+              "bytes": 85,
+              "git": "e1b0cd30b5a5ef2aa5492d867afabaf063a58428",
+              "sha256": "8928bca57d38306dc969712b08cb38766d15519d003bb220558611e6aac9648d"
+            }
+          }
+          RELEASE="https://github.com/neko233-com/wang-lang/releases/download/v1.1.0/"
+          ARCHIVE="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          ARCHIVE_BYTES=38791382
+          ARCHIVE_SHA="9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"
+          ARCHIVE_TERMINAL="/github-production-release-asset/1485867597/ca795d37-1043-40b7-9e35-e00923f9d99c"
+          PACKAGE_RECEIPT="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          PACKAGE_RECEIPT_SHA="5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b"
+          PACKAGE_RECEIPT_TERMINAL="/github-production-release-asset/1485867597/ecf4b26d-ae16-453c-ac6b-eaad1aa48b28"
+          BINARY_SHA="63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"
+          BINARY_BYTES=110468080
+          GIB=1024**3
+          DISK_CAP=512*1024**2
+          class Refusal(Exception):pass
+          def need(ok,code):
+              if not ok:raise Refusal(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def gitid(b):return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          r=event["repository"]
+          need(os.environ["GITHUB_EVENT_NAME"]=="workflow_dispatch" and os.environ["GITHUB_REPOSITORY"]=="neko233-com/BlackEngine-UGC-Core" and os.environ["GITHUB_REF"]=="refs/heads/main" and r["id"]==1519574053 and r["private"] is False and r["default_branch"]=="main","trusted-authority")
+          need(re.fullmatch("[0-9a-f]{40}",os.environ["BASE"]) and os.environ["GITHUB_SHA"]==os.environ["BASE"] and os.environ["GITHUB_WORKFLOW_SHA"]==os.environ["BASE"],"exact-head")
+          need(platform.system()=="Linux" and platform.machine()=="x86_64" and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64" and sys.version_info[:2]==(3,12),"native-linux-x64-py312")
+          runner_temp=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          root=pathlib.Path(os.environ["WITNESS_ROOT"])
+          need(root.resolve(strict=True)==root and root.parent==runner_temp and root.name=="blackengine-ugc-core-installed-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"] and root.is_dir() and not root.is_symlink() and stat.S_IMODE(root.stat().st_mode)==0o700,"owned-scratch")
+          repo=pathlib.Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+          project=root/"consumer"
+          receipt={"format":"blackengine-ugc-core-installed-witness/1","status":"Failed","stage":"setup","run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"workflow_sha":os.environ["BASE"],"public_source_sha":"1ea25b9f9f128a4fbe9d090bdc42ed6c32806754","public_source_tree":"9ffa50066d5d2d67a475e59ec1ce24db592e4c7a","toolchain":"official Wang 1.1.0 stock CWANG=0 Linux x64; exact previously declared package source, synthetic local file Git v3 install, no compiler-native declaration enforcement","scope":"Exact synthetic local file-only Git v3 install from the reviewed public Core tree; moved origin and frozen offline get/root strict plus one 48-byte empty-manifest wire consumer case in Source/WBC/native. No public HTTPS install, old suite, real payload/asset/network, engine integration, cross-platform or native declaration enforcement.","commands":[],"modes":{},"cleanup":False,"peak_observed_logical_scratch":0}
+          env={"HOME":str(root),"TMPDIR":str(root),"PATH":"","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","CWANG":"0","XDG_CACHE_HOME":str(root/"cache"),"XDG_CONFIG_HOME":str(root/"config")}
+          def disk():
+              n=0
+              for base,dirs,files in os.walk(root,followlinks=False):
+                  for name in files:
+                      try:s=(pathlib.Path(base)/name).lstat()
+                      except FileNotFoundError:continue
+                      if stat.S_ISREG(s.st_mode):n+=s.st_size
+              receipt["peak_observed_logical_scratch"]=max(receipt["peak_observed_logical_scratch"],n)
+              need(n<=DISK_CAP,"scratch-bound")
+          def cancel(signum,frame):raise Refusal("cancelled")
+          signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+          def observed_exit(p):
+              # WNOWAIT observes our direct child without reaping its PID; the owned
+              # session leader remains an unrecycled identity until group retirement.
+              info=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+              return info is not None and info.si_pid==p.pid
+          def retire_group(p):
+              try:os.killpg(p.pid,signal.SIGKILL)
+              except ProcessLookupError:
+                  if not observed_exit(p):
+                      # Unexpected loss of the owned group while its unreaped leader
+                      # still exists: retire only that known direct PID and refuse.
+                      os.kill(p.pid,signal.SIGKILL)
+                      p.wait(timeout=5)
+                      raise Refusal("owned-group-missing")
+          def run(label,argv,seconds,cap=1048576,accept_nonzero=False):
+              receipt["stage"]=label;deadline=time.monotonic()+seconds
+              p=None;sel=selectors.DefaultSelector();buf=[bytearray(),bytearray()];row={"label":label,"timeout_seconds":seconds};start=time.monotonic()
+              identity_known=True
+              try:
+                  p=subprocess.Popen([os.fspath(x) for x in argv],cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+                  for i,f in enumerate((p.stdout,p.stderr)):
+                      os.set_blocking(f.fileno(),False);sel.register(f,selectors.EVENT_READ,i)
+                  next_disk=time.monotonic()
+                  while True:
+                      try:exited=observed_exit(p)
+                      except ChildProcessError:
+                          identity_known=False;raise Refusal("child-identity-lost")
+                      if exited and not sel.get_map():break
+                      now=time.monotonic();need(now<deadline,"child-deadline")
+                      if now>=next_disk:disk();next_disk=now+0.5
+                      for key,_ in sel.select(0.1):
+                          try:b=os.read(key.fileobj.fileno(),65536)
+                          except BlockingIOError:continue
+                          if not b:sel.unregister(key.fileobj);continue
+                          store=buf[key.data];need(len(store)+len(b)<=cap,"child-output-bound");store.extend(b)
+                  # Retire the owned session before the only successful reap. Never
+                  # signal a process group after Popen has reaped the direct child.
+                  try:retire_group(p)
+                  except ChildProcessError:
+                      identity_known=False;raise Refusal("child-identity-lost")
+                  row["exit"]=p.wait(timeout=5)
+                  need(accept_nonzero or row["exit"]==0,"child-exit");disk()
+                  return bytes(buf[0]),row["exit"]
+              finally:
+                  try:
+                      if p is not None and identity_known and p.returncode is None:
+                          try:observed_exit(p)
+                          except ChildProcessError:identity_known=False
+                          if identity_known:
+                              try:retire_group(p)
+                              except ChildProcessError:identity_known=False
+                              if identity_known:
+                                  try:p.wait(timeout=5)
+                                  except subprocess.TimeoutExpired:raise Refusal("child-retirement")
+                  finally:
+                      if p is not None:
+                          for f in (p.stdout,p.stderr):
+                              if f is not None:f.close()
+                      sel.close()
+                      row.update({"stdout_bytes":len(buf[0]),"stdout_sha256":sha(buf[0]),"stderr_bytes":len(buf[1]),"stderr_sha256":sha(buf[1]),"elapsed_ms":int((time.monotonic()-start)*1000),"stdout_excerpt":bytes(buf[0][:4096]).decode("utf-8","replace").replace(str(root),"<owned>"),"stderr_excerpt":bytes(buf[1][:4096]).decode("utf-8","replace").replace(str(root),"<owned>")})
+                      receipt["commands"].append(row)
+                  need(identity_known,"child-identity-lost")
+          
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def __init__(self,path):self.path=path;self.count=0
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  self.count+=1;u=urllib.parse.urlsplit(newurl)
+                  need(self.count==1 and code==302 and urllib.parse.urlsplit(req.full_url).hostname=="github.com" and u.scheme=="https" and u.hostname=="release-assets.githubusercontent.com" and u.path==self.path and not u.username and not u.password and u.port in (None,443),"release-redirect")
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def acquire(name,n,digest,terminal):
+              receipt["stage"]="acquire-"+name
+              redirect=Redirect(terminal);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),redirect)
+              dest=root/name;h=hashlib.sha256();total=0;deadline=time.monotonic()+90
+              with opener.open(urllib.request.Request(RELEASE+name,headers={"User-Agent":"blackengine-ugc-core-installed-witness/1","Accept-Encoding":"identity"}),timeout=20) as r,dest.open("xb") as f:
+                  u=urllib.parse.urlsplit(r.url);need(r.status==200 and redirect.count==1 and u.hostname=="release-assets.githubusercontent.com" and u.path==terminal and r.headers.get("Content-Length")==str(n),"release-terminal")
+                  while True:
+                      need(time.monotonic()<deadline,"release-deadline")
+                      data=r.read(min(1024*1024,n-total+1))
+                      if not data:break
+                      total+=len(data);need(total<=n,"release-extent");h.update(data);f.write(data)
+              need(total==n and h.hexdigest()==digest,"release-integrity");disk()
+              return dest
+          def extract_wang(archive):
+              dest=root/"wang";selected=0;expanded=0
+              with tarfile.open(archive,"r:gz") as tar:
+                  for entry in tar:
+                      p=pathlib.PurePosixPath(entry.name)
+                      need(not p.is_absolute() and ".." not in p.parts and (entry.isfile() or entry.isdir()),"archive-member")
+                      if entry.isfile():expanded+=entry.size;need(expanded<=256*1024**2,"archive-expanded-cap")
+                      if p.name=="wang" and entry.isfile():
+                          selected+=1;need(selected==1 and entry.size==BINARY_BYTES,"binary-extent")
+                          h=hashlib.sha256();total=0
+                          with tar.extractfile(entry) as stream,dest.open("xb") as out:
+                              while True:
+                                  data=stream.read(1024*1024)
+                                  if not data:break
+                                  total+=len(data);need(total<=BINARY_BYTES,"binary-extent");h.update(data);out.write(data)
+                          need(total==BINARY_BYTES and h.hexdigest()==BINARY_SHA,"binary-integrity")
+              need(selected==1,"binary-identity")
+              with dest.open("rb") as f:header=f.read(20)
+              need(header[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",header,18)[0]==62,"binary-architecture")
+              dest.chmod(0o700);disk();return dest
+          
+          def machine_result(raw,mode,names):
+              def unique_pairs(pairs):
+                  value={}
+                  for key,item in pairs:
+                      need(key not in value,"machine-duplicate-key")
+                      value[key]=item
+                  return value
+              def invalid_constant(value):
+                  need(False,"machine-json-constant")
+              d=json.loads(raw.decode("utf8",errors="strict"),object_pairs_hook=unique_pairs,parse_constant=invalid_constant)
+              need(type(d) is dict and d.get("format")=="wang-tests-result/1" and d.get("ok") is True and d.get("scope")==("executed-vm-tests" if mode=="Source" else "executed-wbc-tests") and d.get("diagnostics")==[] and d.get("exact") is True and d.get("filter")=="InstalledManifestWireConsumer","machine-mode")
+              counts=d.get("counts")
+              expected={"files":1,"passed":len(names),"failed":0,"skipped":0,"unsupported":0,"total":len(names)}
+              need(type(counts) is dict and counts==expected and all(type(v) is int for v in counts.values()),"machine-counts")
+              files=d.get("files")
+              need(type(files) is list and len(files)==1 and type(files[0]) is dict,"machine-files")
+              file=files[0];file_counts=file.get("counts")
+              need(file.get("status")=="pass" and file.get("diagnostics")==[] and file.get("excluded")==[] and type(file_counts) is dict and file_counts=={k:v for k,v in expected.items() if k!="files"} and all(type(v) is int for v in file_counts.values()),"machine-file")
+              rows=file.get("cases")
+              need(type(rows) is list and len(rows)==len(names) and all(type(r) is dict and type(r.get("name")) is str and r.get("status")=="pass" and r.get("diagnostics")==[] and r.get("output")=="" and r.get("skip_reason") is None for r in rows) and {r["name"] for r in rows}==names,"machine-cases")
+              return {"scope":d["scope"],"counts":counts,"cases":sorted(r["name"] for r in rows)}
+          
+          PUBLIC_TREE="9ffa50066d5d2d67a475e59ec1ce24db592e4c7a"
+          SYNTHETIC_COMMIT="fa2beee70c6c9b79333d4aed0a48484a4761e641"
+          SYNTHETIC_RAW="tree 9ffa50066d5d2d67a475e59ec1ce24db592e4c7a\nauthor UgcCore Local Fixture <fixture@example.invalid> 946684800 +0000\ncommitter UgcCore Local Fixture <fixture@example.invalid> 946684800 +0000\n\nSynthetic exact UgcCore local fixture\n".encode()
+          SOURCE_MAIN="import UgcCore;\nfn main(){\n    AssertEq(UgcCore.ManifestSchemaVersion(),1);\n}\n".encode()
+          SOURCE_TEST="import UgcCore;\n@Test fn InstalledManifestWireConsumer(){\n    const writer=UgcCore.CreateManifestExchangeWriter(64);\n    var wire=writer.Header();\n    wire=wire+writer.BeginAsset(\"fixture/empty.bin\",0);\n    wire=wire+writer.EndAsset();\n    wire=wire+writer.Seal();\n    AssertEq(wire,\"be.ugc.manifest/1\\nA\\tfixture/empty.bin\\t0\\nE\\nZ\\t1\\t0\\n\");\n    const digest=\"93ca8c5b62fc1ae924f46b5cdc3d0772408a7001f0d1dc93089dcbb3b092f072\";\n    AssertEq(writer.ContentSha256(),digest);\n    const reader=UgcCore.CreateManifestExchangeReader(digest,64);\n    Assert(reader.Feed(wire.AsBytes()));\n    AssertEq(reader.ContentSha256(),\"\");\n    Assert(reader.Finish());\n    AssertEq(reader.ContentSha256(),digest);\n    AssertEq(reader.AssetCount(),1);\n    AssertEq(reader.TotalBytes(),0);\n}\n".encode()
+          SOURCE_SIDECAR="schema = \"wang-toolchain/1\"\n\n[wang]\nversion = \"1.1.0\"\ntag = \"v1.1.0\"\n".encode()
+          MANIFEST_TEMPLATE="[package]\nname = \"ugc-core-consumer-fixture\"\nversion = \"0.1.0\"\nentry = \"src/Main.wang\"\n\n[dependencies]\nUgcCore = { git = \"<OWNED_FILE_URL>\", branch = \"fixture\" }\n".encode()
+          GIT="/usr/bin/git"
+          def ordinary_dir(path):
+              need(path.resolve(strict=True)==path and path.is_dir() and not path.is_symlink(),"ordinary-owned-dir")
+          def check_sources(folder):
+              ordinary_dir(folder)
+              for name,info in STAGED.items():
+                  path=folder/name
+                  need(path.resolve(strict=True)==path and path.is_file() and not path.is_symlink() and path.stat().st_size==info["bytes"],"source-identity")
+                  raw=path.read_bytes()
+                  need(len(raw)==info["bytes"] and sha(raw)==info["sha256"] and gitid(raw)==info["git"],"source-integrity")
+          def git_read(label,folder,args,expect=None,accept_nonzero=False):
+              global project
+              prior=project;project=folder
+              try:
+                  raw,status=run(label,[GIT,"-c","core.hooksPath=/dev/null","-c","core.autocrlf=false","-c","core.eol=lf","-c","commit.gpgsign=false",*args],30,accept_nonzero=accept_nonzero)
+                  need(receipt["commands"][-1]["stderr_bytes"]==0,"git-stderr")
+                  if expect is not None:need(raw==expect,"git-content")
+                  return raw,status
+              finally:project=prior
+          def check_tree(label,folder):
+              raw,_=git_read(label,folder,["ls-tree","-r","-z","HEAD"])
+              want={("100644 blob "+info["git"]+"\t"+name).encode() for name,info in STAGED.items()}
+              rows=raw.split(b"\0")
+              need(rows[-1]==b"" and len(rows)==len(want)+1 and set(rows[:-1])==want,"exact-git-tree-leaves")
+              check_sources(folder)
+          def identity(raw):
+              return {"bytes":len(raw),"git":gitid(raw),"sha256":sha(raw)}
+          def write_owned(path,raw):
+              path.parent.mkdir(parents=True,exist_ok=True)
+              need(not path.exists() and not path.is_symlink(),"new-owned-file")
+              with path.open("xb") as f:f.write(raw)
+          def exact_lock():
+              path=consumer/"wang.lock";need(path.resolve(strict=True)==path and path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=4096,"lock-file")
+              raw=path.read_bytes()
+              need(tomllib.loads(raw.decode("utf8"))=={"version":3,"packages":[{"name":"UgcCore","git":origin_url,"selector":"branch","tag":"fixture","commit":SYNTHETIC_COMMIT}]},"exact-lock-shape")
+              return raw
+          def frozen_lock():
+              need(exact_lock()==lock_bytes,"lock-changed")
+          def cache_repo():
+              namespace=wang_home/"pkg"/"installed-v1";ordinary_dir(namespace)
+              generations=list(namespace.iterdir())
+              need(len(generations)==1 and re.fullmatch("[0-9a-f]{64}",generations[0].name) is not None,"one-cache-generation")
+              ordinary_dir(generations[0]);installed=generations[0]/"repo";ordinary_dir(installed)
+              return installed
+          def verify_installed(label,installed):
+              git_read(label+"-head",installed,["rev-parse","HEAD"],(SYNTHETIC_COMMIT+"\n").encode())
+              git_read(label+"-tree-id",installed,["rev-parse","HEAD^{tree}"],(PUBLIC_TREE+"\n").encode())
+              _,detached=git_read(label+"-detached",installed,["symbolic-ref","-q","HEAD"],b"",accept_nonzero=True)
+              need(detached==1,"detached-head")
+              git_read(label+"-origin",installed,["config","--local","--no-includes","--get-all","remote.origin.url"],(origin_url+"\n").encode())
+              git_read(label+"-ref",installed,["config","--local","--no-includes","--get-all","wang.install-full-ref"],b"refs/heads/fixture\n")
+              git_read(label+"-raw-ref",installed,["config","--local","--no-includes","--get-all","wang.install-raw-ref"],(SYNTHETIC_COMMIT+"\n").encode())
+              git_read(label+"-clean",installed,["status","--porcelain","--untracked-files=all"],b"")
+              check_tree(label+"-leaves",installed)
+          try:
+              need(shutil.disk_usage(root).free>=2*GIB,"free-scratch")
+              need(os.path.isfile(GIT) and not os.path.islink(GIT) and os.access(GIT,os.X_OK),"runner-git")
+              origin=root/"origin";consumer=root/"consumer";user_home=root/"user-home";wang_home=root/"wang-home";git_only=root/"git-only"
+              for folder in (origin,consumer,user_home,git_only):
+                  folder.mkdir(mode=0o700);ordinary_dir(folder)
+              git_path=git_only/"git";git_path.symlink_to(GIT)
+              need(list(git_only.iterdir())==[git_path] and git_path.resolve(strict=True)==pathlib.Path(GIT),"git-only-path")
+              config=root/"empty.gitconfig";write_owned(config,b"")
+              need(not wang_home.exists(),"fresh-wang-home")
+              check_sources(repo)
+              for name,info in STAGED.items():write_owned(origin/name,(repo/name).read_bytes())
+              check_sources(origin)
+              origin_url=origin.as_uri()
+              need(origin_url.startswith("file:///") and origin.parent==root and re.fullmatch(r"file:///[A-Za-z0-9_./-]+",origin_url) is not None,"owned-file-url")
+              for raw,expected in ((SOURCE_MAIN,"61c52da74caf483b82980f83c8521bd872666d930c8e37381ab31e7ea5d8f83b"),(SOURCE_TEST,"734d64ff81ad18c68b7ba79ad2c0011bcdd412f07fe462c78604058e140ba5e7"),(SOURCE_SIDECAR,"a50c462ffb9126220dc8268d5d863dddbd9afd9adb2e07b9bb7efe0cc057027e"),(MANIFEST_TEMPLATE,"6c4ba24b99bc45bda7842013afccd37e6cf1a37c31eaf2d5b665ccf2533e2f85")):need(sha(raw)==expected,"consumer-constant")
+              need(MANIFEST_TEMPLATE.count(b"<OWNED_FILE_URL>")==1,"manifest-placeholder")
+              consumer_manifest=MANIFEST_TEMPLATE.replace(b"<OWNED_FILE_URL>",origin_url.encode("ascii"))
+              consumer_files={"wang.toml":consumer_manifest,"src/Main.wang":SOURCE_MAIN,"tests/InstalledManifestWireConsumer.test.wang":SOURCE_TEST,"wang-toolchain.toml":SOURCE_SIDECAR}
+              for name,raw in consumer_files.items():write_owned(consumer/name,raw)
+              receipt["consumer"]={name:identity(raw) for name,raw in consumer_files.items()}
+              receipt["staged"]=STAGED
+              # Known compiler custody follows the previous reviewed receipt/archive
+              # worker. No global Latest lookup, installer, provider or C toolchain.
+              meta=acquire(PACKAGE_RECEIPT,2380,PACKAGE_RECEIPT_SHA,PACKAGE_RECEIPT_TERMINAL)
+              package=json.loads(meta.read_bytes())
+              need(package["version"]=="1.1.0" and package["cwang"]=="0" and package["target"]=="x86_64-unknown-linux-musl" and package["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and package["archive"]["bytes"]==ARCHIVE_BYTES and package["archive"]["sha256"]==ARCHIVE_SHA and package["payload"]["wang"]["bytes"]==BINARY_BYTES and package["payload"]["wang"]["sha256"]==BINARY_SHA,"official-release-receipt")
+              receipt["release"]={"source":package["source_commit"],"archive_sha256":ARCHIVE_SHA,"archive_bytes":ARCHIVE_BYTES,"receipt_sha256":PACKAGE_RECEIPT_SHA,"binary_sha256":BINARY_SHA,"binary_bytes":BINARY_BYTES}
+              archive=acquire(ARCHIVE,ARCHIVE_BYTES,ARCHIVE_SHA,ARCHIVE_TERMINAL);wang=extract_wang(archive)
+              version,_=run("version",[wang,"--version"],15)
+              need(version==b"wang 1.1.0\n" and receipt["commands"][-1]["stderr_bytes"]==0,"stock-version")
+              # Local synthetic fixture only: no transport during init/add/commit.
+              git_env={**env,"PATH":str(git_only),"HOME":str(user_home),"WANG_HOME":str(wang_home),"GIT_CONFIG_GLOBAL":str(config),"GIT_CONFIG_SYSTEM":"/dev/null","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_COUNT":"0","GIT_TERMINAL_PROMPT":"0","GIT_OPTIONAL_LOCKS":"0","GIT_NO_REPLACE_OBJECTS":"1","GIT_ALLOW_PROTOCOL":"","GIT_AUTHOR_NAME":"UgcCore Local Fixture","GIT_AUTHOR_EMAIL":"fixture@example.invalid","GIT_AUTHOR_DATE":"946684800 +0000","GIT_COMMITTER_NAME":"UgcCore Local Fixture","GIT_COMMITTER_EMAIL":"fixture@example.invalid","GIT_COMMITTER_DATE":"946684800 +0000"}
+              env=git_env.copy()
+              need(not (origin/".git").exists() and not (origin/".git").is_symlink(),"new-origin-repo")
+              git_read("origin-init",origin,["init","-q","--initial-branch=fixture","--object-format=sha1","--template="],b"")
+              git_read("origin-add",origin,["add","--",*STAGED],b"")
+              git_read("origin-commit",origin,["commit","-q","--no-gpg-sign","-m","Synthetic exact UgcCore local fixture"],b"")
+              git_read("origin-commit-id",origin,["rev-parse","HEAD"],(SYNTHETIC_COMMIT+"\n").encode())
+              git_read("origin-commit-raw",origin,["cat-file","commit",SYNTHETIC_COMMIT],SYNTHETIC_RAW)
+              git_read("origin-tree-id",origin,["rev-parse","HEAD^{tree}"],(PUBLIC_TREE+"\n").encode())
+              git_read("origin-branch",origin,["symbolic-ref","HEAD"],b"refs/heads/fixture\n")
+              git_read("origin-clean",origin,["status","--porcelain","--untracked-files=all"],b"")
+              check_tree("origin-leaves",origin)
+              need(not (consumer/"wang.lock").exists() and not wang_home.exists(),"cold-install")
+              # Strip synthetic author variables from the compiler acquisition environment.
+              env={k:v for k,v in git_env.items() if not k.startswith(("GIT_AUTHOR_","GIT_COMMITTER_"))}
+              env["GIT_ALLOW_PROTOCOL"]="file"
+              _,_=run("file-only-exact-install",[wang,"get",".","--install","UgcCore","--commit",SYNTHETIC_COMMIT],60)
+              need(receipt["commands"][-1]["stderr_bytes"]==0,"install-stderr")
+              lock_bytes=exact_lock()
+              receipt["lock"]={**identity(lock_bytes),"version":3,"alias":"UgcCore","selector":"branch","tag":"fixture","git":"file://<owned>/origin","commit":SYNTHETIC_COMMIT}
+              installed=cache_repo()
+              # No subsequent command may transport. Verify installed custody with
+              # protocol empty, move owned origin, then prove frozen offline operations.
+              env["GIT_ALLOW_PROTOCOL"]=""
+              verify_installed("before",installed)
+              git_read("origin-final-head",origin,["rev-parse","HEAD"],(SYNTHETIC_COMMIT+"\n").encode())
+              moved=root/"moved-origin";need(not moved.exists() and not moved.is_symlink(),"new-moved-origin")
+              origin.rename(moved);need(not origin.exists() and not origin.is_symlink(),"origin-unavailable")
+              ordinary_dir(moved)
+              receipt["synthetic"]={"commit":SYNTHETIC_COMMIT,"tree":PUBLIC_TREE,"branch":"fixture","source_commit":"1ea25b9f9f128a4fbe9d090bdc42ed6c32806754","root_leaf_count":len(STAGED),"origin_moved":True,"acquisition_protocol":"file","offline_protocol":"","git_only_path":True}
+              _,_=run("frozen-offline-get",[wang,"get","."],45)
+              need(receipt["commands"][-1]["stderr_bytes"]==0,"offline-get-stderr");frozen_lock()
+              strict,_=run("strict-installed-root",[wang,"check",".","--ownership"],45)
+              need(receipt["commands"][-1]["stderr_bytes"]==0 and re.fullmatch(rb"ok: [0-9]+ module\(s\), [0-9]+ function\(s\), [0-9]+ struct\(s\)\nownership: ok \(single-owner model\)\n",strict) is not None,"strict-result")
+              frozen_lock()
+              target=consumer/"tests/InstalledManifestWireConsumer.test.wang"
+              names={"InstalledManifestWireConsumer"}
+              for mode,flags in (("Source",["--result-json"]),("WBC",["--wbc","--wbc-timeout-ms","30000","--result-json"]),("Native",["--native","--native-timeout-ms","30000","-v"])):
+                  raw,status=run(mode,[wang,"test",target,"InstalledManifestWireConsumer","--exact","--strict","-j","1",*flags],90,accept_nonzero=True)
+                  frozen_lock()
+                  if status!=0 or receipt["commands"][-1]["stderr_bytes"]!=0:
+                      receipt["modes"][mode]={"status":"Failed","exit":status};continue
+                  try:
+                      if mode=="Native":
+                          out=raw.decode("utf8")
+                          tests=[line for line in out.splitlines() if line.startswith("test ")]
+                          summaries=[line for line in out.splitlines() if line.startswith("native:")]
+                          need(sorted(tests)==sorted("test "+name+" ... ok" for name in names) and summaries==["native: "+str(len(names))+" passed, 0 failed, 0 unsupported, 1 file(s)"],"native-results")
+                          result={"passed":len(names),"failed":0,"unsupported":0,"files":1,"cases":sorted(names)}
+                      else:result=machine_result(raw,mode,names)
+                      receipt["modes"][mode]={"status":"Passed",**result}
+                  except (Refusal,ValueError,UnicodeError) as e:
+                      receipt["modes"][mode]={"status":"Failed","classification":type(e).__name__}
+              need(set(receipt["modes"])=={"Source","WBC","Native"} and all(row["status"]=="Passed" for row in receipt["modes"].values()),"selected-modes")
+              need(cache_repo()==installed,"cache-generation-changed")
+              verify_installed("after",installed);frozen_lock()
+              need(not origin.exists() and not origin.is_symlink() and env["GIT_ALLOW_PROTOCOL"]=="","offline-origin-guard")
+              for name,raw in consumer_files.items():
+                  path=consumer/name;need(path.resolve(strict=True)==path and path.is_file() and not path.is_symlink() and path.read_bytes()==raw,"consumer-post-integrity")
+              receipt["frozen_lock"]=True;receipt["cache_generations"]=1;receipt["installed_exact_tree_and_raw_leaves"]=True
+              receipt["status"]="Passed";receipt["stage"]="complete"
+          except Refusal as e:receipt["failure_code"]=str(e)
+          except Exception as e:receipt["failure_type"]=type(e).__name__
+          finally:
+              try:shutil.rmtree(root);receipt["cleanup"]=not root.exists() and not root.is_symlink()
+              except OSError:receipt["cleanup"]=False
+              if not receipt["cleanup"]:receipt["status"]="Failed";receipt["stage"]="cleanup"
+              encoded=json.dumps(receipt,ensure_ascii=True,separators=(",",":")).encode();need(len(encoded)<=65536,"receipt-bound")
+              print("UGC_CORE_INSTALLED_RECEIPT",encoded.decode("ascii"))
+          sys.exit(0 if receipt["status"]=="Passed" and receipt["cleanup"] else 1)
+          WANG_UGC_CORE_INSTALLED_WORKER
+          test "$(wc -c < "$WITNESS_ROOT/worker.py" | tr -d '[:space:]')" = 32098
+          printf '%s  %s\n' '0d884b40e5fd7f58ba8b43d1704f812bb13cb951da075972785a6533c6f88aa3' "$WITNESS_ROOT/worker.py" | sha256sum -c -
+          test -f /usr/bin/python3.12 && test ! -L /usr/bin/python3.12
+          /usr/bin/python3.12 -I -B "$WITNESS_ROOT/worker.py"
+      - name: Remove only the exact owned witness scratch
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -z "${WITNESS_ROOT:-}" ]]; then printf '%s\n' 'owned scratch not created'; exit 0; fi
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          expected="$RUNNER_TEMP/blackengine-ugc-core-installed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test "$WITNESS_ROOT" = "$expected"
+          test ! -L "$WITNESS_ROOT"
+          if [[ -e "$WITNESS_ROOT" ]]; then
+            test -d "$WITNESS_ROOT"
+            rm -rf --one-file-system -- "$WITNESS_ROOT"
+          fi
+          test ! -e "$WITNESS_ROOT" && test ! -L "$WITNESS_ROOT"
+          printf '%s\n' 'owned witness scratch removed'
